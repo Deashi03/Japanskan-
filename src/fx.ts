@@ -142,8 +142,15 @@ export function lagMs(): number {
 }
 
 /** Lägger fördröjningen i en CSS-variabel som stilmallen använder för sina animationer. */
+let lagShown = ''
 export function syncLag() {
-  if (typeof document !== 'undefined') document.documentElement.style.setProperty('--lag', lagMs() + 'ms')
+  if (typeof document === 'undefined') return
+  // Variabeln sitter på sidans rot, så att ändra den räknar om stilen för hela sidan. Den
+  // skrivs därför bara när värdet faktiskt har ändrats (funktionen anropas vid varje tryckning).
+  const value = lagMs() + 'ms'
+  if (value === lagShown) return
+  lagShown = value
+  document.documentElement.style.setProperty('--lag', value)
 }
 
 /** Satt när ljud renderas offline (för mätning och ljudprov) i stället för att spelas upp. */
@@ -283,7 +290,18 @@ export function prepareHarp() {
   if (!getSnap().settings.sound || !engine) return
   const ctx = engine.ctx
   const notes = [...new Set([...HARP_GLISS, ...HARP_FINALE, ...CHORDS.flatMap((c) => c.harp)])]
-  notes.forEach((semi, i) => setTimeout(() => stringBuffer(ctx, note(semi)), 400 + i * 30))
+  // En sträng i taget, när webbläsaren har en ledig stund, så att det inte stör frågorna.
+  const idle = (run: () => void) => {
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback
+    if (ric) ric(run, { timeout: 4000 })
+    else setTimeout(run, 60)
+  }
+  const next = (i: number) => {
+    if (i >= notes.length) return
+    stringBuffer(ctx, note(notes[i]))
+    idle(() => next(i + 1))
+  }
+  setTimeout(() => idle(() => next(0)), 400)
 }
 
 function vibrate(pattern: number | number[]) {
@@ -523,30 +541,50 @@ let parts: Particle[] = []
 let running = false
 const reduced = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
+/** Ritytans upplösning. Telefoner med tre bildpunkter per punkt får två: partiklarna är små och
+ *  rör sig, så skillnaden syns inte, men ytan att rensa och rita varje bildruta blir mindre än hälften. */
+const scale = () => Math.min(2, devicePixelRatio || 1)
+
 function stage(): CanvasRenderingContext2D | null {
   if (!canvas) {
     canvas = document.createElement('canvas')
-    canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:100'
+    canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:100;display:none'
     document.body.appendChild(canvas)
   }
-  const dpr = devicePixelRatio || 1
-  if (canvas.width !== innerWidth * dpr || canvas.height !== innerHeight * dpr) {
-    canvas.width = innerWidth * dpr
-    canvas.height = innerHeight * dpr
+  const dpr = scale()
+  const w = Math.round(innerWidth * dpr)
+  const h = Math.round(innerHeight * dpr)
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w
+    canvas.height = h
   }
   return canvas.getContext('2d')
 }
 
+// En fyruddig stjärna med storleken 1, uträknad en gång.
+const STAR = Array.from({ length: 8 }, (_, i) => {
+  const rad = i % 2 ? 0.22 : 0.6
+  return [Math.cos((i * Math.PI) / 4) * rad, Math.sin((i * Math.PI) / 4) * rad] as const
+})
+
 function loop(prev: number) {
   const c = stage()
   if (!c) return
-  const dpr = devicePixelRatio || 1
+  const dpr = scale()
+  // Ytan ligger över hela skärmen. Den visas bara medan något ritas, så att webbläsaren
+  // inte behöver lägga ett genomskinligt lager över allt annat resten av tiden.
+  canvas!.style.display = 'block'
   const frame = (t: number) => {
     const dt = Math.min(40, t - prev) / 16.7
     prev = t
+    c.setTransform(1, 0, 0, 1, 0, 0)
     c.clearRect(0, 0, canvas!.width, canvas!.height)
-    parts = parts.filter((p) => p.age < p.life)
-    for (const p of parts) {
+    // Döda partiklar tas bort på plats, utan att en ny lista skapas varje bildruta.
+    let alive = 0
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]
+      if (p.age >= p.life) continue
+      parts[alive++] = p
       p.age += dt * 16.7
       p.vy += p.g * dt
       p.vx *= Math.pow(0.985, dt)
@@ -554,10 +592,10 @@ function loop(prev: number) {
       p.y += p.vy * dt
       p.r += p.vr * dt
       const k = 1 - p.age / p.life
-      c.save()
-      c.translate(p.x * dpr, p.y * dpr)
-      c.rotate(p.r)
-      c.globalAlpha = Math.min(1, k * 1.6)
+      const cos = Math.cos(p.r)
+      const sin = Math.sin(p.r)
+      c.setTransform(cos, sin, -sin, cos, p.x * dpr, p.y * dpr)
+      c.globalAlpha = Math.max(0, Math.min(1, k * 1.6))
       c.fillStyle = p.color
       const s = p.s * dpr * (p.shape === 2 ? k : 1)
       if (p.shape === 0) c.fillRect(-s / 2, -s / 4, s, s / 2)
@@ -566,21 +604,19 @@ function loop(prev: number) {
         c.arc(0, 0, s / 2, 0, Math.PI * 2)
         c.fill()
       } else {
-        // fyruddig stjärna
         c.beginPath()
-        for (let i = 0; i < 8; i++) {
-          const rad = i % 2 ? s * 0.22 : s * 0.6
-          c.lineTo(Math.cos((i * Math.PI) / 4) * rad, Math.sin((i * Math.PI) / 4) * rad)
-        }
+        for (const [x, y] of STAR) c.lineTo(x * s, y * s)
         c.closePath()
         c.fill()
       }
-      c.restore()
     }
-    if (parts.length) requestAnimationFrame(frame)
+    parts.length = alive
+    if (alive) requestAnimationFrame(frame)
     else {
       running = false
+      c.setTransform(1, 0, 0, 1, 0, 0)
       c.clearRect(0, 0, canvas!.width, canvas!.height)
+      canvas!.style.display = 'none'
     }
   }
   requestAnimationFrame(frame)

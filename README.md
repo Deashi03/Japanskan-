@@ -117,6 +117,14 @@ npx playwright install chromium
 npm run e2e
 ```
 
+Prestandamätning (inte en del av testerna): importerar båda ordlistorna, gör alla 828 ord till
+repetitioner och kör 30 svar med sex gånger långsammare processor. Skriver ut skripttid och långa
+uppgifter på huvudtråden, så att två versioner går att jämföra:
+
+```bash
+npm run perf
+```
+
 Testerna körs automatiskt för varje pull request och före varje publicering (se
 `.github/workflows/`).
 

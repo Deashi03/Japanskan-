@@ -135,27 +135,49 @@ function alike(a: Word | undefined, b: Word | undefined): boolean {
   return !!topic && topic === b.categories?.[0]
 }
 
+/** Hur långt fram i kön det letas efter en fråga att ta i stället. Håller kostnaden nere när
+ *  kön är lång; längre bort än så finns nästan alltid något som passar. */
+const LOOKAHEAD = 40
+
 /** Sprider ut kön så att samma ord inte kommer två gånger tätt inpå varandra. Ett ord kan ligga
  *  i kön flera gånger – som vanlig repetition, som omprov från en tidigare dag och som omprov
  *  efter ett fel i passet – och utan det här hamnar de ofta direkt efter varandra.
  *  Dessutom undviks, när det går, att två lika ord (se `alike`) står intill varandra.
  *  `recent` är de ord som just besvarats. Nya ord som håller på att läras in rörs inte: de ska
- *  komma tillbaka tätt. Finns inget annat att fråga om får ordet komma igen ändå. */
-export function spread(queue: QItem[], recent: string[] = [], words?: Map<string, Word>): QItem[] {
+ *  komma tillbaka tätt. Finns inget annat att fråga om får ordet komma igen ändå.
+ *
+ *  `limit` är hur många platser från början som ordnas; resten lämnas som det står. När kön
+ *  byggs ordnas hela, men efter varje svar räcker det att ordna de närmaste frågorna – resten
+ *  är redan utspritt. (Att ordna om hela kön efter varje svar gjorde appen seg när många ord
+ *  skulle repeteras: arbetet växte med kvadraten på köns längd.) */
+export function spread(queue: QItem[], recent: string[] = [], words?: Map<string, Word>, limit = Infinity): QItem[] {
   const movable = (q: QItem) => q.kind === 'quiz' && !q.learning
-  const rest = [...queue]
+  const rest = queue.slice()
   const out: QItem[] = []
-  const seen = [...recent]
+  // Orden i den ordning de kommer: först de nyss besvarade, sedan det som lagts ut.
+  const seen = recent.slice()
+  const off = recent.length
   while (rest.length) {
+    if (out.length >= limit) {
+      for (const q of rest) out.push(q)
+      break
+    }
     let pick = 0
     const head = rest[0]
     if (movable(head)) {
-      const near = seen.slice(-WORD_GAP)
       const last = seen[seen.length - 1]
-      const clash = (q: QItem) => near.includes(q.wordId)
-      const soft = (q: QItem) => clash(q) || (!!words && alike(words.get(q.wordId), words.get(last)))
+      const lastWord = words?.get(last)
+      const clash = (q: QItem) => {
+        for (let i = Math.max(0, seen.length - WORD_GAP); i < seen.length; i++) if (seen[i] === q.wordId) return true
+        return false
+      }
+      const soft = (q: QItem) => clash(q) || (!!words && alike(words.get(q.wordId), lastWord))
       if (soft(head)) {
-        const find = (ok: (q: QItem) => boolean) => rest.findIndex((q, i) => i > 0 && movable(q) && ok(q))
+        const end = Math.min(rest.length, LOOKAHEAD)
+        const find = (ok: (q: QItem) => boolean) => {
+          for (let i = 1; i < end; i++) if (movable(rest[i]) && ok(rest[i])) return i
+          return -1
+        }
         let j = find((q) => !soft(q))
         if (j < 0 && clash(head)) j = find((q) => !clash(q))
         if (j < 0 && head.wordId === last) j = find((q) => q.wordId !== last)
@@ -165,29 +187,29 @@ export function spread(queue: QItem[], recent: string[] = [], words?: Map<string
     const [item] = rest.splice(pick, 1)
     // Gick det inte att hitta något annat att ta först (kön håller på att ta slut) flyttas
     // frågan i stället bakåt till en plats där den passar in.
-    const at = pick === 0 && movable(item) ? fitEarlier(out, item, recent, words) : -1
-    if (at >= 0) out.splice(at, 0, item)
-    else out.push(item)
-    seen.length = 0
-    seen.push(...recent, ...out.map((o) => o.wordId))
+    const at = pick === 0 && movable(item) ? fitEarlier(out, seen, off, item, words) : -1
+    if (at >= 0) {
+      out.splice(at, 0, item)
+      seen.splice(off + at, 0, item.wordId)
+    } else {
+      out.push(item)
+      seen.push(item.wordId)
+    }
   }
   return out
 }
 
 /** En plats tidigare i den utlagda kön där `item` kan stå utan att krocka med grannarna, eller -1
  *  om den lika gärna kan stå sist. Bara de senaste platserna prövas, så att ordningen i stort
- *  (äldst förfallna först) står kvar. */
-function fitEarlier(out: QItem[], item: QItem, recent: string[], words?: Map<string, Word>): number {
-  const ids = [...recent, ...out.map((o) => o.wordId)]
-  const off = recent.length
+ *  (äldst förfallna först) står kvar. `seen` är orden i ordning, med `off` nyss besvarade först. */
+function fitEarlier(out: QItem[], seen: string[], off: number, item: QItem, words?: Map<string, Word>): number {
+  const me = words?.get(item.wordId)
   const bad = (pos: number) => {
     // pos = index i `out` där item skulle hamna.
-    const before = ids.slice(Math.max(0, off + pos - WORD_GAP), off + pos)
-    const after = ids.slice(off + pos, off + pos + WORD_GAP)
-    if (before.includes(item.wordId) || after.includes(item.wordId)) return true
+    const p = off + pos
+    for (let i = Math.max(0, p - WORD_GAP); i < Math.min(seen.length, p + WORD_GAP); i++) if (seen[i] === item.wordId) return true
     if (!words) return false
-    const me = words.get(item.wordId)
-    return alike(me, words.get(ids[off + pos - 1])) || alike(me, words.get(ids[off + pos]))
+    return alike(me, words.get(seen[p - 1])) || alike(me, words.get(seen[p]))
   }
   if (!bad(out.length)) return -1
   for (let pos = out.length - 1; pos >= Math.max(0, out.length - 12); pos--) {
@@ -255,7 +277,8 @@ export function requeue(queue: QItem[], items: Answered[], words?: Map<string, W
       rest.push({ wordId: item.wordId, kind: 'quiz', force: type, retry: true, again: true, extra: item.extra })
     }
   }
-  return spread(rest, items.map((i) => i.item.wordId), words)
+  // Bara de närmaste frågorna behöver ordnas om; resten av kön är redan utspridd.
+  return spread(rest, items.map((i) => i.item.wordId), words, WORD_GAP + 3)
 }
 
 /** När tiden är ute: frågorna som behövs för att göra klart nya ord som redan påbörjats,
