@@ -19,9 +19,10 @@ import {
   type Exercise,
   type QItem,
 } from '../session'
-import { autoRating, clearRetry, exercisesFor, formatDue, isDue, knownCard, newCard, pickExercise, schedule, State, withRetry } from '../srs'
+import { autoRating, clearRetry, exercisesFor, formatDue, isDue, knownCard, newCard, pickExercise, Rating, schedule, State, withRetry } from '../srs'
+import { clearPass, savePass, type SavedPass } from '../saved'
 import { computeStats } from '../stats'
-import { actions, getExtra, getSnap, loadExtras, uid } from '../store'
+import { actions, cachedSentences, getExtra, getSnap, loadExtras, uid } from '../store'
 import { syncNow } from '../sync'
 import type { CardData, Example, LogData, Word } from '../types'
 import { Furi, FuriText, Icon, Ja, SpeakButton, WordBreakdown, WordDistinctions, WordExamples, WordGrammar, WordHead } from './bits'
@@ -41,8 +42,10 @@ interface Feedback {
   example?: { word: Word; ex: Example }
   /** Svar som just sparats som godkänd synonym via "Jag hade rätt". */
   learned?: string
-  /** Ett fel ger ett omprov i slutet av passet och de närmaste dagarna. */
-  retryNote?: boolean
+  /** Ett fel ger ett omprov i passet och de närmaste dagarna. 'again' = det var redan ett omprov. */
+  retryNote?: 'first' | 'again'
+  /** Dra-övningen: ord som drogs fel och som går att lägga till som omprov ("Öva igen"). */
+  matchMisses?: string[]
   /** Ett annat ord som det felaktiga svaret faktiskt hörde till – en förväxling. */
   confusion?: { word: Word; marked: boolean }
 }
@@ -98,6 +101,7 @@ function makeTurn(queue: QItem[]): Turn {
     canListen: !noListen,
     extra,
     stability: card.stability,
+    sentences: type === 'sentence' || type === 'form' ? cachedSentences(word.id) : undefined,
   })
   const items = exercise.type === 'match' ? [item, ...partnerItems.filter((q) => exercise.graded.includes(q.wordId))] : [item]
   return { kind: 'quiz', item, exercise, items }
@@ -158,28 +162,29 @@ function SessionClock({ elapsedRef, total, overtime, combo, answered, done }: { 
 
 /** `minutes` är passets längd, eller null för ett obegränsat pass. `review` är ett repetitionspass:
  *  bara ord som ska repeteras, inga nya ord. */
-export function Session({ minutes, review = false, onExit }: { minutes: number | null; review?: boolean; onExit: () => void }) {
+export function Session({ minutes, review = false, resume, onExit }: { minutes: number | null; review?: boolean; resume?: SavedPass; onExit: () => void }) {
   const total = minutes === null ? Infinity : minutes * 60_000
-  const [queue, setQueue] = useState<QItem[]>(() => (review ? buildReviewQueue : buildQueue)(getSnap(), Date.now()))
-  const startCount = useRef(Math.max(1, queue.length))
+  const [queue, setQueue] = useState<QItem[]>(() => resume?.queue ?? (review ? buildReviewQueue : buildQueue)(getSnap(), Date.now()))
+  const startCount = useRef(resume?.startCount ?? Math.max(1, queue.length))
   const [turnNo, setTurnNo] = useState(0)
   const [attempt, setAttempt] = useState(0)
   const [phase, setPhase] = useState<'question' | 'feedback' | 'summary'>('question')
-  const [tally, setTally] = useState<Tally>({ answered: 0, correct: 0, newWords: 0, combo: 0, bestCombo: 0 })
+  const [tally, setTally] = useState<Tally>(resume?.tally ?? { answered: 0, correct: 0, newWords: 0, combo: 0, bestCombo: 0 })
   const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const [mode, setMode] = useState<Mode>('normal')
-  const [held, setHeld] = useState<QItem[]>([])
+  const [mode, setMode] = useState<Mode>(resume?.mode ?? 'normal')
+  const [held, setHeld] = useState<QItem[]>(resume?.held ?? [])
   const [introStep, setIntroStep] = useState(0)
-  const [known, setKnown] = useState(0)
+  const [known, setKnown] = useState(resume?.known ?? 0)
   const [paused, setPaused] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toast, setToast] = useState<{ id: number; text: string; level: number } | null>(null)
+  const [missCounted, setMissCounted] = useState<Set<string>>(new Set())
   const noListen = useNoListen()
   const pausedRef = useRef(false)
   pausedRef.current = paused || settingsOpen
   const undo = useRef<Undo | null>(null)
   const lastAnswer = useRef<{ results: Result[]; ms: number } | null>(null)
-  const elapsedRef = useRef(0)
+  const elapsedRef = useRef(resume?.elapsed ?? 0)
   const rootRef = useRef<HTMLDivElement>(null)
   useViewportFit(rootRef)
 
@@ -216,8 +221,37 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
     }
   }, [])
 
+  // Passet sparas löpande på enheten (var man är, inte svaren – de sparas alltid direkt), så att
+  // det går att fortsätta från startsidan om man går till menyn eller stänger appen.
+  const persist = () => {
+    if (phase === 'summary') return
+    savePass({ minutes, review, queue, held, mode, tally, known, elapsed: elapsedRef.current, startCount: startCount.current })
+  }
+  const persistRef = useRef(persist)
+  persistRef.current = persist
+  useEffect(() => {
+    persistRef.current()
+  }, [queue, held, mode, tally, known, phase])
+  useEffect(() => {
+    const onHide = () => document.visibilityState === 'hidden' && persistRef.current()
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('pagehide', onHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('pagehide', onHide)
+    }
+  }, [])
+
+  /** Till menyn: passet ligger kvar och kan återupptas senare i dag. */
+  const leave = () => {
+    stopSpeaking()
+    persist()
+    onExit()
+  }
+
   const finish = () => {
     stopSpeaking()
+    clearPass()
     if (tally.answered === 0 && tally.newWords === 0 && known === 0) return onExit()
     setPhase('summary')
     celebrate()
@@ -335,9 +369,22 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
       }
       // Svaret påverkar schemat om ordet håller på att läras in eller ska repeteras i dag.
       // Ett omprov för ett ord som inte ska repeteras i dag ändrar bara schemat vid fel.
-      const graded = card.state !== State.Review || isDue(card, now) || !r.correct
+      // Dra-övningen: ett feldrag är oftast ett misstag med fingret, så det räknas inte. Ordet
+      // stannar bara kvar i inlärningen. Vill man ha det som ett riktigt fel trycker man på
+      // "Öva igen" i svarsrutan (se countMatchMiss).
+      if (type === 'match' && !r.correct) {
+        log.review = false
+        answered.push({ item, correct: true, stillLearning: !!item.learning })
+        logOps.push([uid(), log])
+        continue
+      }
+      // Ett fel på ett omprov i samma pass är redan räknat: schemat och de kommande dagarnas
+      // omprov ändras bara av det första felet. Frågan kommer ändå tillbaka tills den blir rätt.
+      const repeat = !!item.again && !r.correct
+      const graded = !repeat && (card.state !== State.Review || isDue(card, now) || !r.correct)
       let next = graded ? schedule(card, rating, now, type) : card
-      if (!r.correct) next = withRetry(next, type, now)
+      if (repeat) next = card
+      else if (!r.correct) next = withRetry(next, type, now)
       else if (item.retry) next = clearRetry(next, type, now)
       if (item.retry) log.retry = true
       if (card.reps === 0) log.isNew = true
@@ -379,10 +426,11 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
     }
     undo.current = { queue, cards: prevCards, logIds: logOps.map(([id]) => id), tally, words: prevWords }
     void actions.apply({ cards: cardOps, logs: logOps })
-    setQueue(requeue(queue, answered))
+    setQueue(requeue(queue, answered, snap.words))
 
     const wrong = results.filter((r) => !r.correct)
     const allCorrect = wrong.length === 0
+    const counted = results.filter((r) => !r.ungraded)
     const combo = allCorrect ? tally.combo + 1 : 0
     if (allCorrect) {
       // `combo` är hur många rätt i rad det här var; ljudet och firandet växer med sviten.
@@ -392,23 +440,31 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
     if (allCorrect && combo >= 5 && combo % 5 === 0) setToast({ id: Date.now(), text: `${combo} i rad!`, level: combo % 10 === 0 ? combo / 10 : 0 })
     setTally({
       ...tally,
-      answered: tally.answered + results.length,
-      correct: tally.correct + results.length - wrong.length,
+      answered: tally.answered + counted.length,
+      correct: tally.correct + counted.filter((r) => r.correct).length,
       combo,
       bestCombo: Math.max(tally.bestCombo, combo),
     })
     const words = (allCorrect ? results : wrong).map((r) => snap.words.get(r.wordId)!).filter(Boolean)
-    // Efter ett svar – rätt eller fel – visas en exempelmening, så att ordet syns i sitt
-    // sammanhang (den läses bara upp om man trycker på högtalaren). Meningens svårighet följer
-    // hur väl ordet sitter. Inte i dra-övningen (flera ord) eller när meningen redan var frågan.
+    // Efter varje svar – rätt eller fel – visas en exempelmening, så att ordet syns i sitt
+    // sammanhang (den läses bara upp om man trycker på högtalaren). Var meningen själva frågan
+    // visas just den, med japansk text och översättning; annars väljs en vars svårighet följer
+    // hur väl ordet sitter. Bara dra-övningen (flera ord på en gång) har ingen.
     const ex = turn.exercise
     let example: Feedback['example']
-    if (results.length === 1 && ex.type !== 'match' && ex.type !== 'sentence' && ex.type !== 'form') {
+    if (ex.type !== 'match') {
       const bank = getExtra(ex.word.id)?.examples ?? []
       const stability = snap.cards.get(ex.word.id)?.stability ?? 0
-      const pick = ex.type === 'cloze' ? ex.example : pickExample(bank.length ? bank : ex.word.examples, stability)
+      const pick =
+        ex.type === 'cloze' || ex.type === 'sentence' ? ex.example : ex.type === 'form' ? ex.form.ex : pickExample(bank.length ? bank : ex.word.examples, stability)
       if (pick) example = { word: ex.word, ex: pick }
     }
+    // Dra-övningen: ord som drogs fel och som man redan har börjat med kan läggas till som omprov.
+    const matchMisses =
+      type === 'match' && !turn.item.extra
+        ? wrong.map((r) => r.wordId).filter((id) => { const c = snap.cards.get(id); return !!c && c.state !== State.New && !snap.words.get(id)?.suspended })
+        : undefined
+    setMissCounted(new Set())
     setFeedback({
       learned,
       example,
@@ -417,10 +473,24 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
       words: type === 'match' && allCorrect ? [] : words,
       nextDue: allCorrect ? nextDue : undefined,
       canOverride: !allCorrect && (type === 'type_sv' || type === 'type_from_sv'),
-      retryNote: !allCorrect && !turn.item.extra,
+      retryNote: !allCorrect && !turn.item.extra && type !== 'match' ? (turn.item.again ? 'again' : 'first') : undefined,
+      matchMisses,
       confusion,
     })
     setPhase('feedback')
+  }
+
+  /** "Öva igen" efter dra-övningen: ordet räknas som ett vanligt fel – schemat backar, det får
+   *  omprov de närmaste dagarna och frågan kommer tillbaka i passet tills den blir rätt. */
+  function countMatchMiss(wordId: string) {
+    const card = getSnap().cards.get(wordId)
+    if (!card || missCounted.has(wordId)) return
+    const now = Date.now()
+    undo.current?.cards.push([wordId, card])
+    void actions.saveCard(wordId, withRetry(schedule(card, Rating.Again, now, 'match'), 'match', now))
+    setQueue((q) => [...q.filter((x) => !(x.wordId === wordId && x.force === 'match' && x.again)), { wordId, kind: 'quiz', force: 'match', retry: true, again: true }])
+    setMissCounted((s) => new Set(s).add(wordId))
+    fx.tap()
   }
 
   function undoLast() {
@@ -500,6 +570,8 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
             <h2>Pausat</h2>
             <p className="muted">Klockan står still. Frågan är dold tills du fortsätter.</p>
             <button className="btn primary big" autoFocus onClick={() => setPaused(false)}>Fortsätt</button>
+            <button className="btn" onClick={leave}>Till menyn</button>
+            <p className="muted small">Passet sparas. Du kan stänga appen och fortsätta från startsidan senare i dag.</p>
             <button className="btn ghost" onClick={() => { setPaused(false); finish() }}>Avsluta passet</button>
           </div>
         </div>
@@ -586,9 +658,16 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
                 <Ja className="strong">{w.word}</Ja> <Ja>（{w.reading}）</Ja>
                 <div className="clamp3">{w.meaning}</div>
               </div>
-              <SpeakButton text={w.word} small />
+              {feedback.matchMisses?.includes(w.id) ? (
+                <button className="btn small ghost miss-btn" disabled={missCounted.has(w.id)} onClick={() => countMatchMiss(w.id)}>
+                  {missCounted.has(w.id) ? 'Kommer igen' : 'Öva igen'}
+                </button>
+              ) : (
+                <SpeakButton text={w.word} small />
+              )}
             </div>
           ))}
+          {!!feedback.matchMisses?.length && <div className="sheet-note">Feldrag räknas inte som fel. Tryck på Öva igen för ett ord du vill få tillbaka som omprov.</div>}
           {feedback.confusion && (
             <div className="sheet-confusion">
               <span className="sheet-confusion-label">Du tänkte på</span>
@@ -609,7 +688,8 @@ export function Session({ minutes, review = false, onExit }: { minutes: number |
             </div>
           )}
           {feedback.learned && <div className="sheet-note">”{feedback.learned}” är sparat som godkänt svar.</div>}
-          {feedback.retryNote && <div className="sheet-note">Övningen kommer igen i slutet av passet, i morgon och en gång till de närmaste dagarna.</div>}
+          {feedback.retryNote === 'first' && <div className="sheet-note">Övningen kommer igen i passet tills du svarat rätt, och dessutom i morgon och en gång till de närmaste dagarna.</div>}
+          {feedback.retryNote === 'again' && <div className="sheet-note">Övningen kommer igen tills du svarat rätt. Du kan avsluta passet med krysset.</div>}
           <div className={'row' + (feedback.canOverride ? ' sheet-actions' : '')}>
             <button className="btn ghost" onClick={undoLast} title="Ångra svaret och försök igen">
               <Icon name="undo" size={18} /> Ångra

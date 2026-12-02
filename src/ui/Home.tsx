@@ -5,10 +5,11 @@ import { useStore } from '../store'
 import { fx } from '../fx'
 import { applyUpdate, useUpdateReady } from '../update'
 import { setNoListen, useNoListen } from '../prefs'
+import { clearPass, loadPass, passLeft, type SavedPass } from '../saved'
 import { QuickSettings } from './QuickSettings'
 import { Icon } from './bits'
 
-export function Home({ onStart, onImport }: { onStart: (minutes: number | null, review?: boolean) => void; onImport: () => void }) {
+export function Home({ onStart, onResume, onImport }: { onStart: (minutes: number | null, review?: boolean) => void; onResume: (pass: SavedPass) => void; onImport: () => void }) {
   const snap = useStore()
   const [minutes, setMinutes] = useState(() => Number(localStorage.getItem('minutes')) || 10)
   // 0 betyder obegränsat.
@@ -24,6 +25,8 @@ export function Home({ onStart, onImport }: { onStart: (minutes: number | null, 
   const updateReady = useUpdateReady()
   const noListen = useNoListen()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Ett pass som pausats (eller avbröts när appen stängdes) tidigare i dag.
+  const [saved, setSaved] = useState<SavedPass | null>(() => loadPass())
 
   return (
     <div className="page home">
@@ -54,6 +57,16 @@ export function Home({ onStart, onImport }: { onStart: (minutes: number | null, 
         </div>
       ) : (
         <>
+          {saved && (
+            <div className="card resume-card" id="resume">
+              <h2>Du har ett pausat pass</h2>
+              <p className="muted small">
+                {saved.review ? 'Repetitionspass' : 'Pass'} med {passLeft(saved)} {passLeft(saved) === 1 ? 'fråga' : 'frågor'} kvar. {saved.tally.answered} svar hittills, {Math.max(1, Math.round(saved.elapsed / 60_000))} min.
+              </p>
+              <button className="btn primary big" onClick={() => onResume(saved)}>Fortsätt passet</button>
+              <button className="btn ghost" onClick={() => { clearPass(); setSaved(null) }}>Kasta passet</button>
+            </div>
+          )}
           <div className="tiles two">
             <div className="tile"><strong>{counts.due}</strong><span>att repetera</span></div>
             <div className="tile"><strong>{counts.newNow}</strong><span>nya ord{counts.fresh > counts.newNow ? ` (av ${counts.fresh})` : ''}{counts.chosen > 0 ? ` · ${counts.chosen} valda väntar` : ''}</span></div>

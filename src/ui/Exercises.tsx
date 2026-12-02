@@ -5,7 +5,8 @@ import { getSnap } from '../store'
 import { furigana } from '../furigana'
 import { Furi, FuriText, Icon, Ja, Segs, SpeakButton } from './bits'
 
-export interface Result { wordId: string; correct: boolean; answer?: string; hinted?: boolean }
+/** `ungraded`: ordet var bara utfyllnad i dra-övningen och hör inte till passets frågor. */
+export interface Result { wordId: string; correct: boolean; answer?: string; hinted?: boolean; ungraded?: boolean }
 type Done = (results: Result[], ms: number) => void
 
 function useElapsed() {
@@ -323,7 +324,9 @@ export function Matching({ ex, onDone }: { ex: Extract<Exercise, { type: 'match'
       requestAnimationFrame(() => burst(document.querySelector(`[data-meaning="${meaningId}"]`), 10))
       if (next.size === ex.words.length) {
         const ms = elapsed() / ex.words.length
-        setTimeout(() => onDone(ex.graded.map((id) => ({ wordId: id, correct: !failed.current.has(id) })), ms), 600)
+        // Även utfyllnadsord som drogs fel rapporteras, så att de syns i svarsrutan.
+        const fill = [...failed.current].filter((id) => !ex.graded.includes(id)).map((id) => ({ wordId: id, correct: false, ungraded: true }))
+        setTimeout(() => onDone([...ex.graded.map((id) => ({ wordId: id, correct: !failed.current.has(id) })), ...fill], ms), 600)
       }
     } else {
       failed.current.add(wordId).add(meaningId)
