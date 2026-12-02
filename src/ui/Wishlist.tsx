@@ -62,7 +62,7 @@ export function Wishlist() {
       <textarea
         rows={4}
         lang="ja"
-        placeholder="Skriv ett ord per rad, när du stöter på dem."
+        placeholder="Ett ord per rad. Japanska, latinska bokstäver eller en svensk beskrivning går bra."
         value={text}
         onChange={(e) => {
           dirty.current = true

@@ -8,10 +8,17 @@ enheterna.
 ## Så fungerar den
 
 **Ord kommer från en AI.** Under *Ordlista → Importera* finns en färdig instruktion att kopiera.
-Klistra in den hos en AI tillsammans med dina ord, och importera filen (eller klistra in svaret).
+Klistra in den hos valfri AI (till exempel ChatGPT eller DeepSeek) tillsammans med dina ord, och
+importera filen eller klistra in svaret. Instruktionen står på egna ben: AI:n behöver inte känna
+till appen. Orden kan stå på japanska, med latinska bokstäver eller som en svensk beskrivning.
+AI:n gör högst fem ord per svar, och du skriver "fortsätt" för nästa del.
 Under *Ordlista → Önskelista* kan du anteckna ord du stöter på och kopiera hela listan, med
 instruktionen först, med ett tryck. `exempel-ordlista.json` visar formatet, och
 `ordlistor/` innehåller de ordlistor och tillägg som följer med projektet.
+
+Importen tål att AI:n skriver text runt svaret, lägger det i kodblock, delar upp det på flera
+svar (klistra in ett i taget eller flera på en gång) eller blir avklippt mitt i. Vid ett avklippt
+svar kommer de hela orden med, och appen säger efter vilket ord det tog slut.
 
 **Varje ord kan ha:** läsning, betydelse, synonymer (godkänns som svar), nedbrytning per kanji,
 ordklass, ämnen och sökord, grammatikförklaring, upp till 35 exempelmeningar i tre
@@ -24,17 +31,31 @@ svårighetsgrader, böjningar med exempel och vanliga förväxlingar.
    och skriv på svenska.
 3. Därefter repeteras ord som ska repeteras i dag. Repetitioner består av skriva på japanska,
    lyssna på en mening och skriva på svenska, och ibland lucktext eller en mening med en böjd
-   form av ordet.
+   form av ordet. Det som förföll en tidigare dag går först; inom varje dag är ordningen slumpad.
+   Samma ord kommer aldrig två gånger tätt inpå varandra när det finns annat att fråga om, och
+   ord som liknar varandra (samma ämne, eller ord du blandat ihop) läggs inte intill varandra.
 4. Tar tiden slut gör appen klart de påbörjade orden och omproven, och frågar om du vill
    fortsätta med resten av dagens repetitioner.
+
+Efter varje svar visas en exempelmening med ordet (utom i dra-övningen). I övningen "lyssna på en
+mening" väljs de felaktiga svaren så att de är ungefär lika långa som det rätta, och några av dem
+handlar om samma ord, så att det inte går att gissa rätt på längden.
+
+**Pausa och fortsätt senare:** pausknappen har valet *Till menyn*. Passet sparas på enheten och
+kan återupptas från startsidan senare samma dag, även om appen har stängts. Nästa dag (efter
+04:00) kastas det, eftersom schemat då har ändrats.
 
 **Ett ord räknas som "Kan"** först när det klarat lyssna, svenska → japanska och
 japanska → svenska vid en repetition. Dra-övningar och flerval hjälper inlärningen men räknas inte
 som bevis. Repetitioner räknas per dag; dygnet börjar klockan 04:00.
 
-**Fel svar:** samma övning för samma ord kommer tillbaka i slutet av passet, i morgon och en
-gång till inom tre dagar. Skriver du i en skrivövning i stället ett annat ord som finns i
+**Fel svar:** samma övning för samma ord kommer tillbaka i passet tills du svarat rätt, och
+dessutom i morgon och en gång till inom tre dagar. Passet tar alltså inte slut med ett ord du
+inte klarat, men du kan alltid avsluta själv med krysset. Bara det första felet i passet ändrar
+schemat. Skriver du i en skrivövning i stället ett annat ord som finns i
 ordlistan visas det ordet ("Du tänkte på …"), paret sparas och ordet övas i morgon.
+I dra-övningen räknas ett feldrag inte som fel, men svarsrutan har knappen *Öva igen* för de ord
+du vill få tillbaka som omprov.
 
 **Bara repetera:** på startsidan finns ett andra pass utan nya ord. Det tar bara ord du redan har
 börjat med, på 5, 10, 15 eller 20 minuter eller obegränsat. Ett obegränsat pass räknar tiden
@@ -85,7 +106,7 @@ Enhetstester (logik, schemaläggning, ljudplan, synk mot en låtsasserver):
 npm test
 ```
 
-Webbläsartester (Playwright; bygger appen och kör nio scenarier: första passet, lyssningsövningar, repetitionspass,
+Webbläsartester (Playwright; bygger appen och kör 15 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar,
 fel svar och förväxlingar, svit och ordlista). Första gången behövs webbläsaren:
 
 ```bash

@@ -5,6 +5,7 @@ import { Icon } from './bits'
 import { Home } from './Home'
 import { ImportView } from './Import'
 import { Session } from './Session'
+import { clearPass, type SavedPass } from '../saved'
 import { SettingsView } from './Settings'
 import { StatsView } from './Stats'
 import { WordList } from './WordList'
@@ -41,10 +42,10 @@ export function App() {
   const { sound, audioLag } = useStore().settings
   useEffect(syncLag, [sound, audioLag])
   const [tab, setTab] = useState<Tab>('home')
-  const [run, setRun] = useState<{ minutes: number | null; review: boolean } | null>(null)
+  const [run, setRun] = useState<{ minutes: number | null; review: boolean; resume?: SavedPass } | null>(null)
   const [importing, setImporting] = useState(false)
 
-  if (run) return <Session minutes={run.minutes} review={run.review} onExit={() => setRun(null)} />
+  if (run) return <Session minutes={run.minutes} review={run.review} resume={run.resume} onExit={() => setRun(null)} />
 
   return (
     <div className="shell">
@@ -58,7 +59,7 @@ export function App() {
         ))}
       </nav>
       <main className="main">
-        {tab === 'home' && <Home onStart={(minutes, review = false) => setRun({ minutes, review })} onImport={() => setImporting(true)} />}
+        {tab === 'home' && <Home onStart={(minutes, review = false) => { clearPass(); setRun({ minutes, review }) }} onResume={(p) => setRun({ minutes: p.minutes, review: p.review, resume: p })} onImport={() => setImporting(true)} />}
         {tab === 'words' && <WordList onImport={() => setImporting(true)} />}
         {tab === 'stats' && <StatsView />}
         {tab === 'settings' && <SettingsView />}

@@ -2,7 +2,7 @@ import { toHiragana, toKana } from 'wanakana'
 import type { Snapshot } from './store'
 import { dueRetries, isDue, isProblem, State } from './srs'
 import type { Example, ExerciseType, Form, Word, WordExtra } from './types'
-import { dayKey } from './days'
+import { dayIndex, dayKey } from './days'
 
 export interface QItem {
   wordId: string
@@ -84,38 +84,118 @@ export function freshWords(snap: Snapshot, exclude: Set<string> = new Set()): Wo
 
 /** Sessionens kö: först nya ord (introduktionskort), sedan dagens repetitioner med mest
  *  försenade först. Ord med ett omprov i dag får den övning de gjorde fel på. */
-export function buildQueue(snap: Snapshot, now: number): QItem[] {
+export function buildQueue(snap: Snapshot, now: number, rnd: () => number = Math.random): QItem[] {
   const unfinishedIntros: Word[] = []
   for (const w of snap.words.values()) {
     const c = snap.cards.get(w.id)
     if (!w.suspended && c?.state === State.New) unfinishedIntros.push(w)
   }
   const intros = [...unfinishedIntros, ...freshWords(snap).slice(0, newQuota(snap, now))]
-  return [...intros.map((w): QItem => ({ wordId: w.id, kind: 'intro' })), ...reviewItems(snap, now)].sort(
+  const queue = [...intros.map((w): QItem => ({ wordId: w.id, kind: 'intro' })), ...reviewItems(snap, now, rnd)].sort(
     (a, b) => Number(isNewPhase(b)) - Number(isNewPhase(a)),
   )
+  return spread(queue, [], snap.words)
 }
 
-/** Dagens repetitioner, mest försenade först. Ord med ett omprov i dag får den övning de gjorde fel på. */
-function reviewItems(snap: Snapshot, now: number): QItem[] {
-  const due = dueWords(snap, now).sort((a, b) => snap.cards.get(a.id)!.due - snap.cards.get(b.id)!.due)
-  const reviews: QItem[] = []
-  for (const w of due) {
+/** Dagens repetitioner. Det som förföll en tidigare dag går först, så att det mest försenade
+ *  hinns med i ett kort pass, men inom varje förfallodag är ordningen slumpad: annars kommer
+ *  ord som lärdes in tillsammans (och ofta liknar varandra) alltid efter varandra.
+ *  Ord med ett omprov i dag får den övning de gjorde fel på. */
+function reviewItems(snap: Snapshot, now: number, rnd: () => number): QItem[] {
+  const today = dayIndex(now)
+  const buckets = new Map<number, QItem[]>()
+  const add = (day: number, item: QItem) => buckets.set(day, [...(buckets.get(day) ?? []), item])
+  for (const w of dueWords(snap, now)) {
     const c = snap.cards.get(w.id)!
     const retries = dueRetries(c, now)
     const learning = c.state !== State.Review || undefined
-    if (isDue(c, now)) reviews.push({ wordId: w.id, kind: 'quiz', learning, force: retries[0]?.type, retry: retries.length > 0 || undefined })
+    const due = isDue(c, now)
+    const day = Math.min(today, dayIndex(c.due))
+    if (due) add(day, { wordId: w.id, kind: 'quiz', learning, force: retries[0]?.type, retry: retries.length > 0 || undefined })
     // Övriga omprov för ordet (en annan övning än den som redan står i kön).
-    const rest = isDue(c, now) ? retries.slice(1) : retries
-    for (const r of rest) reviews.push({ wordId: w.id, kind: 'quiz', force: r.type, retry: true })
+    for (const r of due ? retries.slice(1) : retries) add(Math.min(today, r.day), { wordId: w.id, kind: 'quiz', force: r.type, retry: true })
   }
-  return reviews
+  return [...buckets.keys()].sort((a, b) => a - b).flatMap((day) => shuffle(buckets.get(day)!, rnd))
 }
 
 /** Kön för ett repetitionspass: bara ord som ska repeteras, inga nya ord och inga introduktionskort.
  *  Påbörjade ord som ännu inte är klara kommer först, som i ett vanligt pass. */
-export function buildReviewQueue(snap: Snapshot, now: number): QItem[] {
-  return reviewItems(snap, now).sort((a, b) => Number(isNewPhase(b)) - Number(isNewPhase(a)))
+export function buildReviewQueue(snap: Snapshot, now: number, rnd: () => number = Math.random): QItem[] {
+  return spread(reviewItems(snap, now, rnd).sort((a, b) => Number(isNewPhase(b)) - Number(isNewPhase(a))), [], snap.words)
+}
+
+/** Minsta antal andra frågor mellan två frågor om samma ord (när kön räcker till). */
+export const WORD_GAP = 3
+
+/** Två ord som är lätta att blanda ihop: man har gjort det förut, eller de hör till samma ämne. */
+function alike(a: Word | undefined, b: Word | undefined): boolean {
+  if (!a || !b || a.id === b.id) return false
+  if (a.confusable?.includes(b.id) || b.confusable?.includes(a.id)) return true
+  const topic = a.categories?.[0]
+  return !!topic && topic === b.categories?.[0]
+}
+
+/** Sprider ut kön så att samma ord inte kommer två gånger tätt inpå varandra. Ett ord kan ligga
+ *  i kön flera gånger – som vanlig repetition, som omprov från en tidigare dag och som omprov
+ *  efter ett fel i passet – och utan det här hamnar de ofta direkt efter varandra.
+ *  Dessutom undviks, när det går, att två lika ord (se `alike`) står intill varandra.
+ *  `recent` är de ord som just besvarats. Nya ord som håller på att läras in rörs inte: de ska
+ *  komma tillbaka tätt. Finns inget annat att fråga om får ordet komma igen ändå. */
+export function spread(queue: QItem[], recent: string[] = [], words?: Map<string, Word>): QItem[] {
+  const movable = (q: QItem) => q.kind === 'quiz' && !q.learning
+  const rest = [...queue]
+  const out: QItem[] = []
+  const seen = [...recent]
+  while (rest.length) {
+    let pick = 0
+    const head = rest[0]
+    if (movable(head)) {
+      const near = seen.slice(-WORD_GAP)
+      const last = seen[seen.length - 1]
+      const clash = (q: QItem) => near.includes(q.wordId)
+      const soft = (q: QItem) => clash(q) || (!!words && alike(words.get(q.wordId), words.get(last)))
+      if (soft(head)) {
+        const find = (ok: (q: QItem) => boolean) => rest.findIndex((q, i) => i > 0 && movable(q) && ok(q))
+        let j = find((q) => !soft(q))
+        if (j < 0 && clash(head)) j = find((q) => !clash(q))
+        if (j < 0 && head.wordId === last) j = find((q) => q.wordId !== last)
+        if (j > 0) pick = j
+      }
+    }
+    const [item] = rest.splice(pick, 1)
+    // Gick det inte att hitta något annat att ta först (kön håller på att ta slut) flyttas
+    // frågan i stället bakåt till en plats där den passar in.
+    const at = pick === 0 && movable(item) ? fitEarlier(out, item, recent, words) : -1
+    if (at >= 0) out.splice(at, 0, item)
+    else out.push(item)
+    seen.length = 0
+    seen.push(...recent, ...out.map((o) => o.wordId))
+  }
+  return out
+}
+
+/** En plats tidigare i den utlagda kön där `item` kan stå utan att krocka med grannarna, eller -1
+ *  om den lika gärna kan stå sist. Bara de senaste platserna prövas, så att ordningen i stort
+ *  (äldst förfallna först) står kvar. */
+function fitEarlier(out: QItem[], item: QItem, recent: string[], words?: Map<string, Word>): number {
+  const ids = [...recent, ...out.map((o) => o.wordId)]
+  const off = recent.length
+  const bad = (pos: number) => {
+    // pos = index i `out` där item skulle hamna.
+    const before = ids.slice(Math.max(0, off + pos - WORD_GAP), off + pos)
+    const after = ids.slice(off + pos, off + pos + WORD_GAP)
+    if (before.includes(item.wordId) || after.includes(item.wordId)) return true
+    if (!words) return false
+    const me = words.get(item.wordId)
+    return alike(me, words.get(ids[off + pos - 1])) || alike(me, words.get(ids[off + pos]))
+  }
+  if (!bad(out.length)) return -1
+  for (let pos = out.length - 1; pos >= Math.max(0, out.length - 12); pos--) {
+    const next = out[pos]
+    if (next.kind !== 'quiz' || next.learning) break
+    if (!bad(pos)) return pos
+  }
+  return -1
 }
 
 /** Hur många ord som är påbörjade och inte pausade, alltså kan repeteras eller övas extra. */
@@ -154,9 +234,12 @@ export interface Answered {
 /** Ordnar kön efter ett svar:
  *  - Nya ord som fortfarande lärs in kommer tillbaka efter några frågor, men före de vanliga
  *    repetitionerna, så att de hinner få alla övningstyper.
- *  - Ett fel ger dessutom ett omprov med exakt samma övning i slutet av passet.
- *  - Övriga ord lämnar passet. */
-export function requeue(queue: QItem[], items: Answered[]): QItem[] {
+ *  - Ett fel ger ett omprov med exakt samma övning i slutet av passet. Blir omprovet också fel
+ *    kommer det igen, tills svaret är rätt: passet tar inte slut med ett ord man inte klarat
+ *    (man kan alltid avsluta själv).
+ *  - Övriga ord lämnar passet.
+ *  Till sist sprids kön ut (se `spread`) så att samma ord inte kommer direkt igen. */
+export function requeue(queue: QItem[], items: Answered[], words?: Map<string, Word>): QItem[] {
   const gone = new Set(items.map((i) => i.item))
   let rest = queue.filter((q) => !gone.has(q))
   for (const { item, correct, stillLearning, type } of items) {
@@ -166,15 +249,13 @@ export function requeue(queue: QItem[], items: Answered[]): QItem[] {
       const pos = correct ? Math.max(lead, 2) : Math.max(Math.min(lead, 3), 2)
       rest.splice(Math.min(4, pos, rest.length), 0, { wordId: item.wordId, kind: 'quiz', learning: true })
     }
-    // Ett fel ger ett omprov i slutet av passet – men ett fel på själva omprovet ger inget
-    // nytt (då skulle passet aldrig ta slut); det tas i stället om i morgon.
-    if (!correct && type && !item.again) {
+    if (!correct && type) {
       // Bara ett omprov per ord och övning i slutet av passet.
       rest = rest.filter((q) => !(q.wordId === item.wordId && q.force === type && q.again))
       rest.push({ wordId: item.wordId, kind: 'quiz', force: type, retry: true, again: true, extra: item.extra })
     }
   }
-  return rest
+  return spread(rest, items.map((i) => i.item.wordId), words)
 }
 
 /** När tiden är ute: frågorna som behövs för att göra klart nya ord som redan påbörjats,
@@ -226,6 +307,8 @@ export interface BuildOptions {
   canListen?: boolean
   /** Ordets alla exempelmeningar och böjningar, om de finns inlästa. */
   extra?: WordExtra
+  /** Svenska meningar från andra ords meningsbanker, som felaktiga alternativ i meningsövningar. */
+  sentences?: string[]
   /** Hur väl ordet sitter (FSRS-stabilitet i dagar). Styr hur svåra exempelmeningar som väljs. */
   stability?: number
 }
@@ -246,13 +329,45 @@ export function pickExample<T extends { level?: 1 | 2 | 3 }>(bank: T[], stabilit
 }
 
 /** Svenska översättningar från andra ords meningar – felaktiga svarsalternativ. */
-function wrongTranslations(others: Word[], correct: string, rnd: () => number): string[] {
-  return [...new Set(shuffle(others, rnd).flatMap((w) => w.examples.slice(0, 1).map((e) => e.sv)))].filter((sv) => sv && sv !== correct).slice(0, 3)
+/** Väljer felaktiga svarsalternativ som inte avslöjar sig på längden. Förut var det rätta
+ *  svaret ofta en lång mening bland tre korta, så att man kunde välja rätt utan att förstå.
+ *  Alternativen tas nu bland meningar som är ungefär lika långa som den rätta (först inom
+ *  25 %, sedan allt vidare om det inte räcker), och om det går får den rätta varken vara
+ *  ensam längst eller ensam kortast. */
+export function pickDistractors(correct: string, candidates: string[], rnd: () => number = Math.random, count = 3): string[] {
+  const pool = shuffle([...new Set(candidates)].filter((sv) => sv && sv !== correct), rnd)
+  const off = (sv: string) => Math.abs(Math.log(sv.length / correct.length))
+  let picked: string[] = []
+  for (const tolerance of [1.25, 1.5, 2, Infinity]) {
+    picked = pool.filter((sv) => off(sv) <= Math.log(tolerance)).slice(0, count)
+    if (picked.length >= count) break
+  }
+  // Balansera: finns både längre och kortare kandidater ska den rätta inte sticka ut åt något håll.
+  const near = pool.filter((sv) => off(sv) <= Math.log(1.5) && !picked.includes(sv))
+  const swapIn = (longer: boolean) => {
+    const cand = near.find((sv) => (longer ? sv.length >= correct.length : sv.length <= correct.length))
+    if (!cand || !picked.length) return
+    // Byt ut det alternativ som ligger längst från den rätta längden.
+    const worst = picked.reduce((a, b) => (off(b) > off(a) ? b : a))
+    picked[picked.indexOf(worst)] = cand
+  }
+  if (picked.length && picked.every((sv) => sv.length < correct.length)) swapIn(true)
+  else if (picked.length && picked.every((sv) => sv.length > correct.length)) swapIn(false)
+  return picked
+}
+
+/** Kandidater till felaktiga översättningar: ordets egna övriga meningar (de handlar om samma
+ *  sak, så man måste höra hela meningen), andra ords meningar ur `sentences` och till sist de
+ *  andra ordens introduktionsmeningar. Högst två tas från ordets egna meningar. */
+function wrongTranslations(others: Word[], correct: string, rnd: () => number, own: string[] = [], sentences: string[] = []): string[] {
+  const mine = pickDistractors(correct, own, rnd, 2).filter((sv) => Math.abs(Math.log(sv.length / correct.length)) <= Math.log(1.5))
+  const general = [...sentences, ...others.flatMap((w) => w.examples.map((e) => e.sv))].filter((sv) => !mine.includes(sv))
+  return [...mine, ...pickDistractors(correct, general, rnd, 3)].slice(0, 3)
 }
 
 /** Bygger en övning. Faller tillbaka på en enklare typ om ordet eller ordlistan inte räcker till. */
 export function buildExercise(type: ExerciseType, word: Word, all: Word[], opts: BuildOptions = {}): Exercise {
-  const { partners = [], rnd = Math.random, known, canListen = true, extra, stability = 0 } = opts
+  const { partners = [], rnd = Math.random, known, canListen = true, extra, stability = 0, sentences = [] } = opts
   const others = all.filter((w) => w.id !== word.id && w.word !== word.word && w.meaning !== word.meaning)
   const knownFirst = (list: Word[]) => [...list.filter((w) => known?.has(w.id)), ...list.filter((w) => !known?.has(w.id))]
   // Repetitionerna använder hela meningsbanken; de två enkla meningarna från introduktionen
@@ -262,13 +377,13 @@ export function buildExercise(type: ExerciseType, word: Word, all: Word[], opts:
   if (type === 'form') {
     const forms = (extra?.forms ?? []).filter((f) => f.ex?.ja && f.ex?.sv)
     const form = forms.length ? forms[Math.floor(rnd() * forms.length)] : undefined
-    const wrong = form ? wrongTranslations(others, form.ex.sv, rnd) : []
+    const wrong = form ? wrongTranslations(others, form.ex.sv, rnd, [...forms.filter((f) => f !== form).map((f) => f.ex.sv), ...bank.map((e) => e.sv)], sentences) : []
     if (form && wrong.length && canListen) return { type, word, form, choices: shuffle([form.ex.sv, ...wrong], rnd) }
     type = 'sentence'
   }
   if (type === 'sentence') {
     const example = pickExample(bank, stability, rnd)
-    const wrong = example ? wrongTranslations(others, example.sv, rnd) : []
+    const wrong = example ? wrongTranslations(others, example.sv, rnd, bank.filter((e) => e !== example).map((e) => e.sv), sentences) : []
     if (example && wrong.length && canListen) return { type, word, example, choices: shuffle([example.sv, ...wrong], rnd) }
     type = canListen ? 'listen' : 'type_sv'
   }

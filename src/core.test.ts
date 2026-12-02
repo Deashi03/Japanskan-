@@ -1,12 +1,15 @@
 import 'fake-indexeddb/auto'
+// @ts-expect-error – testerna körs i Node; projektet har inga Node-typer.
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseWordFile, splitDuplicates } from './importer'
+import { jsonChunks, parseWordFile, splitDuplicates } from './importer'
 import { autoRating, clearRetry, dueRetries, exercisesFor, isDue, isProblem, knownCard, LEARNING_ORDER, missingSkills, REVIEW_ORDER, newCard, pickExercise, Rating, schedule, State, statusOf, withRetry } from './srs'
 import { dayIndex, dayStart, endOfDay } from './days'
-import { afterIntro, buildExercise, buildQueue, buildReviewQueue, studiedCount, checkReading, checkSwedish, extraQueue, findConfusion, freshWords, hintFor, meaningPrompt, nextFresh, overtimeQueue, pickExample, remainingReviews, shortMeaning, newQuota, requeue, type QItem } from './session'
+import { afterIntro, pickDistractors, buildExercise, buildQueue, buildReviewQueue, spread, studiedCount, WORD_GAP, checkReading, checkSwedish, extraQueue, findConfusion, freshWords, hintFor, meaningPrompt, nextFresh, overtimeQueue, pickExample, remainingReviews, shortMeaning, newQuota, requeue, type QItem } from './session'
 import { dayKey, streaks } from './stats'
 import { isDark } from './fx'
 import { milestoneLevel, streakTier } from './streak'
+import { passLeft, validPass, type SavedPass } from './saved'
 import { furigana } from './furigana'
 import type { Snapshot } from './store'
 import { DEFAULT_SETTINGS, type CardData, type Word } from './types'
@@ -148,9 +151,18 @@ describe('schemaläggning', () => {
     expect(after[2]).toMatchObject({ force: 'sentence', again: true, retry: true })
     // Två fel på samma övning ger fortfarande bara ett omprov.
     expect(requeue(after, [{ item: after[0], correct: true, stillLearning: false }, { item: r1, correct: false, stillLearning: false, type: 'sentence' }]).filter((i) => i.again)).toHaveLength(1)
-    // Fel på själva omprovet ger inget nytt omprov i samma pass.
+    // Fel på själva omprovet: det kommer igen, tills svaret är rätt. Passet slutar inte med ett
+    // ord man inte klarat.
     const again = after[2]
-    expect(requeue(after, [{ item: again, correct: false, stillLearning: false, type: 'sentence' }]).some((i) => i.again)).toBe(false)
+    const second = requeue(after, [{ item: again, correct: false, stillLearning: false, type: 'sentence' }])
+    expect(second.map((i) => i.wordId)).toEqual(['r2', 'r3', 'r1'])
+    expect(second[2]).toMatchObject({ force: 'sentence', again: true })
+    // Även när det är det enda som är kvar.
+    const alone = requeue([second[2]], [{ item: second[2], correct: false, stillLearning: false, type: 'sentence' }])
+    expect(alone).toHaveLength(1)
+    expect(alone[0]).toMatchObject({ wordId: 'r1', again: true })
+    // Ett rätt svar på omprovet tar bort det.
+    expect(requeue([alone[0]], [{ item: alone[0], correct: true, stillLearning: false, type: 'sentence' }])).toEqual([])
     // När tiden är ute: omprov och påbörjade nya ord görs klart, vanliga repetitioner väntar.
     expect(overtimeQueue(after).map((i) => i.wordId)).toEqual(['r1'])
     expect(remainingReviews(after).map((i) => i.wordId)).toEqual(['r2', 'r3'])
@@ -246,6 +258,56 @@ describe('session', () => {
       ['w2', newCard(NOW)],
     ])
     expect(studiedCount(snap)).toBe(1)
+  })
+  it('samma ord kommer inte två gånger tätt inpå varandra', () => {
+    const q = (id: string, more: Partial<QItem> = {}): QItem => ({ wordId: id, kind: 'quiz', ...more })
+    // Vanlig repetition och omprov för samma ord låg förut direkt efter varandra.
+    const out = spread([q('a'), q('a', { force: 'type_sv', retry: true }), q('b'), q('c'), q('d'), q('e')])
+    const pos = out.map((i, n) => (i.wordId === 'a' ? n : -1)).filter((n) => n >= 0)
+    expect(pos[1] - pos[0]).toBeGreaterThan(WORD_GAP)
+    expect(out).toHaveLength(6)
+    // Det ord som just besvarats kommer inte direkt igen om det finns något annat.
+    expect(spread([q('a', { again: true }), q('b'), q('c')], ['a'])[0].wordId).toBe('b')
+    // Finns inget annat får det komma igen ändå.
+    expect(spread([q('a', { again: true })], ['a']).map((i) => i.wordId)).toEqual(['a'])
+    // Nya ord som lärs in rörs inte: de ska komma tillbaka tätt.
+    const learning = [q('n', { learning: true }), q('n2', { learning: true }), q('n', { learning: true })]
+    expect(spread(learning, ['n'])).toEqual(learning)
+    // Inget försvinner och inget dubbleras, oavsett kö.
+    let seed = 3
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    for (let round = 0; round < 50; round++) {
+      const items = Array.from({ length: 30 }, () => q('w' + Math.floor(rnd() * 12)))
+      const res = spread(items, ['w1'])
+      expect([...res].sort((x, y) => x.wordId.localeCompare(y.wordId))).toEqual([...items].sort((x, y) => x.wordId.localeCompare(y.wordId)))
+    }
+  })
+  it('lika ord hamnar inte intill varandra när det går att undvika', () => {
+    const list = [word(0, { categories: ['juridik'] }), word(1, { categories: ['juridik'] }), word(2, { categories: ['mat'] }), word(3, { categories: ['mat'] }), word(4, { confusable: ['w5'] }), word(5)]
+    const map = new Map(list.map((w) => [w.id, w]))
+    const out = spread(list.map((w): QItem => ({ wordId: w.id, kind: 'quiz' })), [], map).map((i) => i.wordId)
+    for (let i = 1; i < out.length; i++) {
+      const a = map.get(out[i - 1])!
+      const b = map.get(out[i])!
+      expect(a.categories?.[0] && a.categories[0] === b.categories?.[0]).toBeFalsy()
+      expect(a.confusable?.includes(b.id) || b.confusable?.includes(a.id)).toBeFalsy()
+    }
+  })
+  it('dagens repetitioner kommer i slumpad ordning, men äldre förfallodagar går först', () => {
+    const review = (due: number): CardData => ({ ...newCard(NOW - 30 * DAY), state: State.Review, due })
+    const cards: [string, CardData][] = words.map((w, i) => [w.id, review(i < 2 ? NOW - 5 * DAY : NOW - 3600_000)])
+    const snap = snapOf(words, cards)
+    const orders = new Set<string>()
+    let seed = 11
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    for (let i = 0; i < 20; i++) {
+      const ids = buildReviewQueue(snap, NOW, rnd).map((q) => q.wordId)
+      expect(ids).toHaveLength(12)
+      // De två som förföll för fem dagar sedan står alltid först.
+      expect(new Set(ids.slice(0, 2))).toEqual(new Set(['w0', 'w1']))
+      orders.add(ids.join())
+    }
+    expect(orders.size).toBeGreaterThan(10)
   })
   it('ord man valt själv introduceras före alla andra, i den ordning de valdes', () => {
     const list = words.map((w) => (w.id === 'w9' ? { ...w, priority: 200 } : w.id === 'w7' ? { ...w, priority: 100 } : w))
@@ -492,6 +554,124 @@ describe('streak och tema', () => {
     expect(isDark('schedule', '20:00', '07:00', at(3))).toBe(true)
     expect(isDark('schedule', '20:00', '07:00', at(12))).toBe(false)
     expect(isDark('dark', '', '')).toBe(true)
+  })
+})
+
+describe('meningsövningens svarsalternativ', () => {
+  const stickOut = (correct: string, choices: string[]) => {
+    const rest = choices.filter((c) => c !== correct).map((c) => c.length)
+    return correct.length > 1.25 * Math.max(...rest) || correct.length < 0.8 * Math.min(...rest)
+  }
+  it('felsvaren väljs efter längd: ett långt rätt svar får långa alternativ', () => {
+    const long = 'Åklagaren lade fram nya bevis i rätten i går eftermiddag och krävde fängelse.'
+    const pool = ['Ja.', 'Hon sover.', 'Det regnar ute.', 'Jag äter ris.', 'Han kom hem sent i går kväll efter att ha arbetat över på kontoret hela dagen.', 'Vi bestämde oss till slut för att resa till Kyoto under vårlovet i stället.', 'Läraren förklarade grammatiken en gång till eftersom ingen hade förstått den.', 'Min syster har börjat lära sig spela piano hos en granne som är musiklärare.']
+    const picked = pickDistractors(long, pool, () => 0.4)
+    expect(picked).toHaveLength(3)
+    expect(picked.every((p) => p.length > 50)).toBe(true)
+    expect(stickOut(long, [long, ...picked])).toBe(false)
+    // Finns inga lika långa tas de närmaste som finns, hellre än för få alternativ.
+    expect(pickDistractors(long, pool.slice(0, 4), () => 0.4)).toHaveLength(3)
+    expect(pickDistractors(long, [long, long, 'Ja.'], () => 0.4)).toEqual(['Ja.'])
+  })
+  it('med de riktiga ordlistorna sticker det rätta svaret sällan ut i längd', () => {
+    const file = JSON.parse(readFileSync(new URL('../ordlistor/Horimiya.json', import.meta.url), 'utf8'))
+    const enrich = JSON.parse(readFileSync(new URL('../ordlistor/Horimiya-tillagg.json', import.meta.url), 'utf8')).enrich
+    const all: Word[] = file.words.slice(0, 80).map((w: Partial<Word>, i: number) => word(i, { word: w.word, reading: w.reading, meaning: w.meaning, examples: w.examples }))
+    const extras = new Map(all.map((w) => [w.id, enrich.find((e: { word: string }) => e.word === w.word)]))
+    // Övriga ords meningar, som appen hämtar ur de inlästa meningsbankerna.
+    const sentencesFor = (id: string) => all.filter((w) => w.id !== id).flatMap((w) => (extras.get(w.id)?.examples ?? []).slice(0, 6).map((e: { sv: string }) => e.sv))
+    let seed = 5
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    let total = 0
+    let out = 0
+    for (const w of all) {
+      const extra = extras.get(w.id)
+      if (!extra?.examples?.length) continue
+      for (let i = 0; i < 4; i++) {
+        const ex = buildExercise('sentence', w, all, { rnd, extra: { examples: extra.examples, forms: extra.forms ?? [] }, stability: [1, 5, 20, 60][i], sentences: sentencesFor(w.id) })
+        if (ex.type !== 'sentence') continue
+        expect(ex.choices).toHaveLength(4)
+        expect(new Set(ex.choices).size).toBe(4)
+        expect(ex.choices).toContain(ex.example.sv)
+        total++
+        if (stickOut(ex.example.sv, ex.choices)) out++
+      }
+    }
+    expect(total).toBeGreaterThan(200)
+    // Förut stack det rätta svaret ut i en stor del av frågorna; nu ska det vara sällsynt.
+    expect(out / total).toBeLessThan(0.05)
+  })
+})
+
+describe('import av AI-svar som inte är perfekta', () => {
+  const w = (word: string, more: Record<string, unknown> = {}) => ({ word, reading: 'よみ', meaning: 'betydelse ' + word, examples: [{ ja: word + 'です。', reading: 'です', sv: 'Det är ' + word + '.' }], ...more })
+  const file = (words: unknown[]) => JSON.stringify({ version: 2, words }, null, 2)
+  it('text före och efter, och kodblock', () => {
+    const r = parseWordFile('Självklart! Här är din ordlista:\n\n```json\n' + file([w('犬'), w('猫')]) + '\n```\n\nSäg till om du vill ha fler ord {eller} något annat.')
+    expect(r.words.map((x) => x.word)).toEqual(['犬', '猫'])
+    expect(r.errors).toEqual([])
+  })
+  it('ett svar i flera delar som klistras in på en gång läggs ihop', () => {
+    const r = parseWordFile('Del 1:\n```json\n' + file([w('犬')]) + '\n```\nDel 2:\n```json\n' + file([w('猫'), w('鳥')]) + '\n```')
+    expect(r.words.map((x) => x.word)).toEqual(['犬', '猫', '鳥'])
+  })
+  it('ett avklippt svar: de hela orden kommer med och man får veta var det tog slut', () => {
+    const full = file([w('犬'), w('猫'), w('鳥')])
+    const cut = full.slice(0, full.indexOf('鳥') + 20)
+    const r = parseWordFile('```json\n' + cut)
+    expect(r.words.map((x) => x.word)).toEqual(['犬', '猫'])
+    expect(r.errors.join(' ')).toMatch(/avklippt efter 猫\. 2 ord kom med/)
+  })
+  it('avslutande kommatecken, en ren lista och ett enda ord utan omslag', () => {
+    expect(parseWordFile('{"words":[' + JSON.stringify(w('犬')) + ',]}').words).toHaveLength(1)
+    expect(parseWordFile(JSON.stringify([w('犬'), w('猫')])).words).toHaveLength(2)
+    expect(parseWordFile(JSON.stringify(w('犬'))).words).toHaveLength(1)
+  })
+  it('ett trasigt ord mitt i filen stoppar inte de andra', () => {
+    const text = '{"words":[' + JSON.stringify(w('犬')) + ', {"word": "猫", "reading": "ねこ" "meaning": "katt"}, ' + JSON.stringify(w('鳥')) + ']}'
+    const r = parseWordFile(text)
+    expect(r.words.map((x) => x.word)).toEqual(['犬', '鳥'])
+    expect(r.errors.join(' ')).toMatch(/inte giltig JSON/)
+  })
+  it('fält i lite fel form godtas: text i stället för lista, nivå som text, ämnen med stor bokstav', () => {
+    const r = parseWordFile(file([w('犬', { pos: 'Noun', synonyms: 'hund, vovve', categories: ['Djur', 'påhittat ämne'], moreExamples: [{ ja: '犬がいる。', reading: 'いぬが いる', sv: 'Det finns en hund.', level: '2' }] })]))
+    expect(r.words[0]).toMatchObject({ pos: ['noun'], synonyms: ['hund', 'vovve'], categories: ['djur'] })
+    expect(r.words[0].moreExamples[0].level).toBe(2)
+  })
+  it('klamrar inne i texter förvirrar inte uppdelningen', () => {
+    const chunks = jsonChunks('x {"a": "} ] \\" {", "b": [1, 2]} y [3] z {"c":')
+    expect(chunks.map((c) => c.open)).toEqual([false, false, true])
+    expect(JSON.parse(chunks[0].text)).toEqual({ a: '} ] " {', b: [1, 2] })
+  })
+  it('tydliga fel när inget går att läsa', () => {
+    expect(parseWordFile('Jag kan tyvärr inte hjälpa till med det.').errors[0]).toMatch(/ingen JSON/)
+    expect(parseWordFile('{"ord": []}').errors[0]).toMatch(/ingen lista "words"/)
+    expect(parseWordFile(file([{ word: '犬' }])).errors[0]).toMatch(/saknar "reading", "meaning"/)
+  })
+})
+
+describe('pausat pass', () => {
+  const pass: SavedPass = {
+    v: 1, day: dayIndex(NOW), minutes: 10, review: false, mode: 'normal', known: 0, elapsed: 120_000, startCount: 8,
+    queue: [{ wordId: 'w1', kind: 'quiz' }, { wordId: 'w2', kind: 'intro' }], held: [{ wordId: 'w3', kind: 'quiz' }],
+    tally: { answered: 4, correct: 3, newWords: 1, combo: 0, bestCombo: 2 },
+  }
+  it('går att återuppta samma dag, även efter att ha sparats som text', () => {
+    const back = validPass(JSON.parse(JSON.stringify(pass)), NOW + 3600_000)
+    expect(back).toEqual(pass)
+    expect(passLeft(back!)).toBe(3)
+    expect(validPass({ ...pass, minutes: null }, NOW)).not.toBeNull()
+  })
+  it('kastas nästa dag, när schemat har ändrats', () => {
+    expect(validPass(pass, endOfDay(NOW) + 1000)).toBeNull()
+  })
+  it('kastas om det är trasigt eller tomt', () => {
+    expect(validPass(null, NOW)).toBeNull()
+    expect(validPass('x', NOW)).toBeNull()
+    expect(validPass({ ...pass, v: 2 }, NOW)).toBeNull()
+    expect(validPass({ ...pass, queue: 'nej' }, NOW)).toBeNull()
+    expect(validPass({ ...pass, queue: [{ wordId: 5, kind: 'quiz' }] }, NOW)).toBeNull()
+    expect(validPass({ ...pass, queue: [], held: [] }, NOW)).toBeNull()
   })
 })
 

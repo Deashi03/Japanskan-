@@ -204,6 +204,19 @@ export const uid = () =>
 /** Extrainnehållet för ett ord, om det redan är inläst (annars undefined). */
 export const getExtra = (wordId: string) => extraCache.get(wordId)
 
+/** Svenska översättningar ur de meningsbanker som är inlästa just nu, utom för ordet `except`.
+ *  Används som felaktiga alternativ i meningsövningar. Högst `max` meningar, jämnt över orden. */
+export function cachedSentences(except: string, max = 400): string[] {
+  const out: string[] = []
+  const per = Math.max(2, Math.ceil(max / Math.max(1, extraCache.size)))
+  for (const [id, extra] of extraCache) {
+    if (id === except) continue
+    const step = Math.max(1, Math.floor(extra.examples.length / per))
+    for (let i = 0; i < extra.examples.length && out.length < max; i += step) out.push(extra.examples[i].sv)
+  }
+  return out
+}
+
 /** Läser in extrainnehållet för de ord som inte redan finns i cachen. */
 export async function loadExtras(wordIds: string[]) {
   const missing = [...new Set(wordIds)].filter((id) => !extraCache.has(id) && snap.words.get(id)?.extraCount)

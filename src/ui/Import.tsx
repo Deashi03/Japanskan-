@@ -92,7 +92,7 @@ export function ImportView({ onClose }: { onClose: () => void }) {
       <ol className="steps">
         <li>
           <h3>Be en AI skapa ordlistan</h3>
-          <p className="muted">Kopiera instruktionen, klistra in den hos valfri AI och skriv dina japanska ord sist i meddelandet.</p>
+          <p className="muted">Kopiera instruktionen, klistra in den hos valfri AI (till exempel ChatGPT eller DeepSeek) och skriv dina ord sist i meddelandet. Orden kan stå på japanska, med latinska bokstäver eller som en svensk beskrivning. AI:n gör högst fem ord per svar: skriv ”fortsätt” för nästa del. Du kan klistra in ett svar i taget eller flera på en gång.</p>
           <button className="btn" onClick={copyPrompt}>{copied ? 'Kopierad ✓' : 'Kopiera AI-instruktion'}</button>
         </li>
         <li>

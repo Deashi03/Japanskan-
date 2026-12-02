@@ -652,3 +652,8 @@ ruby.furi.sent rt { font-size: 0.56em; }
 
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .filters .select { min-width: 0; }
+
+/* Pausat pass på startsidan */
+.resume-card { border-color: var(--accent); display: flex; flex-direction: column; gap: 8px; }
+.resume-card h2 { margin: 0; }
+.miss-btn { flex: none; }
