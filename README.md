@@ -11,7 +11,7 @@ enheterna.
 Klistra in den hos valfri AI (till exempel ChatGPT eller DeepSeek) tillsammans med dina ord, och
 importera filen eller klistra in svaret. Instruktionen står på egna ben: AI:n behöver inte känna
 till appen. Orden kan stå på japanska, med latinska bokstäver eller som en svensk beskrivning.
-AI:n gör högst fem ord per svar, och du skriver "fortsätt" för nästa del.
+AI:n gör högst tre ord per svar, och du skriver "fortsätt" för nästa del.
 Under *Ordlista → Önskelista* kan du anteckna ord du stöter på och kopiera hela listan, med
 instruktionen först, med ett tryck. `exempel-ordlista.json` visar formatet, och
 `ordlistor/` innehåller de ordlistor och tillägg som följer med projektet.

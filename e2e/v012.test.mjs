@@ -264,7 +264,7 @@ test('önskelistan kopieras med instruktionen, och ett stökigt AI-svar i flera 
   await page.waitForSelector('text=Kopierat. Listan är tömd.')
   const clip = await page.evaluate(() => navigator.clipboard.readText())
   assert.match(clip, /Gör EXAKT de ord som står i listan/)
-  assert.match(clip, /Högst 5 ord per svar/)
+  assert.match(clip, /Högst 3 ord per svar/)
   assert.ok(!/"(ja|reading|sv)": "…"/.test(clip), 'mallen har inga platshållare som en AI kan kopiera')
   assert.ok(clip.trimEnd().endsWith(wish), 'orden står sist')
   assert.equal(await page.inputValue('.modal textarea'), '')

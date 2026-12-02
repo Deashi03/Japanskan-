@@ -37,7 +37,7 @@ Om listan med ord:
 - En rad kan innehålla flera ord med kommatecken emellan: varje ord blir en egen post.
 - Står ett ord i latinska bokstäver (romaji), bara i kana, eller som en svensk eller engelsk beskrivning ("ordet för tillstånd"): välj det vanligaste japanska ordet som passar och gör posten för det.
 - Ställ inga motfrågor. Är något oklart väljer du det vanligaste alternativet.
-- Högst 5 ord per svar. Har listan fler ord: gör de 5 första, och skriv efter kodblocket hur många ord som är kvar. När jag skriver "fortsätt" gör du nästa 5 i ett nytt kodblock med samma format.
+- Högst 3 ord per svar, eftersom varje ord blir långt. Har listan fler ord: gör de 3 första, och skriv efter kodblocket hur många ord som är kvar. När jag skriver "fortsätt" gör du nästa 3 i ett nytt kodblock med samma format. Korta aldrig ned innehållet för att få plats; ta hellre färre ord per svar. Blev ett svar avbrutet mitt i ett ord börjar du om med det ordet.
 
 Regler för varje ord:
 - "word": ordet så som det normalt skrivs (med kanji om det brukar skrivas så). En grammatisk konstruktion skrivs med 〜 (t.ex. "〜てしまう").
