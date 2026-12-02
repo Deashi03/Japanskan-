@@ -229,8 +229,12 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
   }
   const persistRef = useRef(persist)
   persistRef.current = persist
+  // Sparandet görs en stund efter att något ändrats, så att det aldrig tar tid från själva
+  // svaret eller animationen (en lång kö är flera tiotals kilobyte text). När appen döljs
+  // eller stängs sparas det direkt.
   useEffect(() => {
-    persistRef.current()
+    const t = setTimeout(() => persistRef.current(), 500)
+    return () => clearTimeout(t)
   }, [queue, held, mode, tally, known, phase])
   useEffect(() => {
     const onHide = () => document.visibilityState === 'hidden' && persistRef.current()

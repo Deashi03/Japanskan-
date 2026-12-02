@@ -117,6 +117,14 @@ npx playwright install chromium
 npm run e2e
 ```
 
+Prestandamätning (inte en del av testerna): importerar båda ordlistorna, gör alla 828 ord till
+repetitioner och kör 30 svar med sex gånger långsammare processor. Skriver ut skripttid och långa
+uppgifter på huvudtråden, så att två versioner går att jämföra:
+
+```bash
+npm run perf
+```
+
 Testerna körs automatiskt för varje pull request och före varje publicering (se
 `.github/workflows/`).
 
@@ -128,7 +136,7 @@ Testerna körs automatiskt för varje pull request och före varje publicering (
 | `src/session.ts` | passets kö, övningar, rättning, förväxlingar |
 | `src/streak.ts` | ljudets nivå efter svitens längd (ren logik, testbar) |
 | `src/fx.ts` | ljudmotor, uppläsning, partiklar och fyrverkerier |
-| `src/store.ts`, `src/syncCore.ts`, `src/sync.ts` | lagring, synkkärna och Supabase-koppling |
+| `src/store.ts`, `src/syncCore.ts`, `src/sync.ts` | lagring (svarsloggarna läses in i bakgrunden efter start), synkkärna och Supabase-koppling |
 | `src/importer.ts` | import av ordlistor och tilläggsfiler, AI-instruktionen |
 | `src/ui/` | skärmarna |
 | `e2e/` | webbläsartester |

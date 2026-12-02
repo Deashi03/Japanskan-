@@ -282,6 +282,43 @@ describe('session', () => {
       expect([...res].sort((x, y) => x.wordId.localeCompare(y.wordId))).toEqual([...items].sort((x, y) => x.wordId.localeCompare(y.wordId)))
     }
   })
+  it('att ordna om kön efter ett svar tar inte längre tid när kön är lång', () => {
+    // I 0.12 ordnades hela kön om efter varje svar, och arbetet växte med kvadraten på längden:
+    // med 800 ord att repetera blev varje svar märkbart segt.
+    const make = (n: number) => {
+      const list = Array.from({ length: n }, (_, i) => word(i, { categories: [['vardag', 'mat och dryck', 'juridik'][i % 3]] }))
+      const map = new Map(list.map((w) => [w.id, w]))
+      return { map, queue: spread(list.map((w): QItem => ({ wordId: w.id, kind: 'quiz' })), [], map) }
+    }
+    const time = (n: number) => {
+      const { map, queue } = make(n)
+      let q = queue
+      const t0 = performance.now()
+      for (let i = 0; i < 200; i++) q = requeue(q, [{ item: q[0], correct: i % 4 !== 0, stillLearning: false, type: 'type_sv' }], map)
+      return { ms: performance.now() - t0, left: q.length }
+    }
+    time(200) // värm upp
+    // Den snabbaste av tre körningar, så att en upptagen testdator inte ger falskt larm.
+    const best = (n: number) => [time(n), time(n), time(n)].reduce((a, b) => (b.ms < a.ms ? b : a))
+    const small = best(300)
+    const big = best(4000)
+    // 200 svar ska gå fort även med 4000 ord i kön …
+    expect(big.ms).toBeLessThan(1500)
+    // … och tiden får inte växa i närheten av kvadratiskt. 13 gånger fler ord gav förut över
+    // 100 gånger längre tid; nu tillåts högst 15 gånger (själva kopieringen av kön växer linjärt).
+    expect(big.ms).toBeLessThan(Math.max(60, small.ms * 15))
+    // Inget har försvunnit: 150 rätta svar lämnade kön, 50 fel ligger kvar som omprov.
+    expect(big.left).toBe(4000 - 150)
+  })
+  it('efter ett svar ordnas de närmaste frågorna, så att samma ord inte kommer direkt igen', () => {
+    const q = (id: string, more: Partial<QItem> = {}): QItem => ({ wordId: id, kind: 'quiz', ...more })
+    const first = q('a')
+    const queue = [first, q('a', { force: 'type_sv', retry: true }), q('b'), q('c'), q('d'), q('e'), q('f')]
+    const after = requeue(queue, [{ item: first, correct: true, stillLearning: false, type: 'sentence' }])
+    expect(after.slice(0, 3).some((i) => i.wordId === 'a')).toBe(false)
+    expect(after.filter((i) => i.wordId === 'a')).toHaveLength(1)
+    expect(after).toHaveLength(6)
+  })
   it('lika ord hamnar inte intill varandra när det går att undvika', () => {
     const list = [word(0, { categories: ['juridik'] }), word(1, { categories: ['juridik'] }), word(2, { categories: ['mat'] }), word(3, { categories: ['mat'] }), word(4, { confusable: ['w5'] }), word(5)]
     const map = new Map(list.map((w) => [w.id, w]))
