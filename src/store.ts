@@ -97,17 +97,114 @@ function countLog(days: Map<string, DayAgg>, l: LogData, sign: 1 | -1) {
 
 function commit(rows: Row[]) {
   const next: Snapshot = { ...snap, version: snap.version + 1 }
-  for (const r of rows) applyToSnap(next, r)
+  for (const r of rows) {
+    applyToSnap(next, r)
+    // Loggar som ändras medan de gamla fortfarande läses in sparas och räknas en gång till
+    // mot den färdiga summeringen (se loadLogs).
+    if (!logsLoaded && r.kind === 'log') pendingLogs.push(r)
+  }
   snap = next
   listeners.forEach((l) => l())
+  if (logsLoaded && rows.some((r) => r.kind === 'log')) scheduleDayCache()
 }
+
+// ---------------------------------------------------------------- Start och svarsloggar
+//
+// Varje svar sparas som en logg, och de blir tusentals med tiden. Förr lästes alla in innan
+// appen visades, så starten blev långsammare ju längre appen använts. Nu startar appen på ord,
+// kort och inställningar samt en sparad summering per dag (streak och statistik stämmer då
+// direkt). Loggarna läses in i bakgrunden, en bit i taget, och summeringen räknas om från dem.
+
+const DAY_CACHE = 'dayCache'
+const LOG_PAGE = 2000
+let logsLoaded = false
+let pendingLogs: Row[] = []
+let logsDone: () => void = () => {}
+/** Klar när alla svarsloggar är inlästa och dagssummeringen är omräknad från dem. */
+export const logsReady = new Promise<void>((resolve) => (logsDone = resolve))
+
+type PackedDay = [string, number, number, number, [string, number][]?]
+
+/** Dagssummeringen som den sparas: vilka ord som repeterats behövs bara för de senaste
+ *  dagarna (statistiken visar "repeterade i dag"), så äldre dagar sparas utan dem. */
+export function packDays(days: Map<string, DayAgg>, now: number): PackedDay[] {
+  const recent = new Set([dayKey(now), dayKey(now - 86_400_000)])
+  return [...days].map(([k, d]) => (recent.has(k) ? [k, d.total, d.correct, d.ms, [...d.reviewed]] : [k, d.total, d.correct, d.ms]))
+}
+
+export function unpackDays(packed: unknown): Map<string, DayAgg> {
+  const out = new Map<string, DayAgg>()
+  if (!Array.isArray(packed)) return out
+  for (const p of packed) {
+    if (!Array.isArray(p) || typeof p[0] !== 'string' || typeof p[1] !== 'number') continue
+    out.set(p[0], { total: p[1], correct: Number(p[2]) || 0, ms: Number(p[3]) || 0, reviewed: new Map(Array.isArray(p[4]) ? p[4] : []) })
+  }
+  return out
+}
+
+let cacheTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleDayCache() {
+  clearTimeout(cacheTimer)
+  cacheTimer = setTimeout(saveDayCache, 3000)
+}
+function saveDayCache() {
+  clearTimeout(cacheTimer)
+  if (!logsLoaded) return
+  void db.meta.put({ key: DAY_CACHE, value: packDays(snap.days, Date.now()) }).catch(() => {})
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', saveDayCache)
 
 export async function loadStore() {
   if (loaded) return
   // Extrainnehållet (tusentals exempelmeningar) läses inte in vid start, bara när det behövs.
-  const rows = await db.rows.where('kind').anyOf(['word', 'card', 'log', 'settings']).toArray()
+  const [rows, cache] = await Promise.all([
+    db.rows.where('kind').anyOf(['word', 'card', 'settings']).toArray(),
+    db.meta.get(DAY_CACHE).catch(() => undefined),
+  ])
   commit(rows)
   loaded = true
+  if (cache) {
+    snap = { ...snap, days: unpackDays(cache.value) }
+    void loadLogs()
+  } else {
+    // Ingen sparad summering än (första starten efter uppdateringen, eller en ny enhet): då
+    // läses loggarna in före start, en enda gång, så att streaken inte visar noll först.
+    await loadLogs()
+  }
+}
+
+/** Läser in svarsloggarna i bakgrunden och räknar om dagssummeringen från dem. */
+async function loadLogs() {
+  const logs = new Map<string, LogData>()
+  const days = new Map<string, DayAgg>()
+  try {
+    let last = 'l:'
+    for (;;) {
+      const rows = await db.rows.where('id').between(last, 'l:\uffff', false, true).limit(LOG_PAGE).toArray()
+      if (!rows.length) break
+      for (const r of rows) {
+        if (r.deleted || r.kind !== 'log') continue
+        logs.set(r.id.slice(2), r.data as LogData)
+        countLog(days, r.data as LogData, 1)
+      }
+      last = rows[rows.length - 1].id
+      if (rows.length < LOG_PAGE) break
+      // Släpp fram appen mellan bitarna.
+      await new Promise((r) => setTimeout(r, 0))
+    }
+  } catch {
+    /* går inläsningen inte att göra klart används det som hann läsas */
+  }
+  // Det som ändrats under tiden (nya svar, ångrade svar, synk) läggs ovanpå. Raderna kan redan
+  // ha hunnit med i inläsningen; att lägga på dem igen ändrar då ingenting.
+  const built: Snapshot = { ...snap, logs, days }
+  for (const r of pendingLogs) applyToSnap(built, r)
+  pendingLogs = []
+  logsLoaded = true
+  snap = { ...snap, logs, days, version: snap.version + 1 }
+  listeners.forEach((l) => l())
+  saveDayCache()
+  logsDone()
 }
 
 export const getSnap = () => snap
