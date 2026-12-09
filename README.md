@@ -45,7 +45,10 @@ handlar om samma ord, så att det inte går att gissa rätt på längden.
 kan återupptas från startsidan senare samma dag, även om appen har stängts. Nästa dag (efter
 04:00) kastas det, eftersom schemat då har ändrats.
 
-När ett nytt ord presenteras finns två val utöver att börja öva: *Jag kan redan det här ordet*
+Framstegsfältet högst upp visar hur stor del av passets innehåll som är gjort (nya ord och
+repetitioner), inte hur mycket tid som gått. Tiden står i siffror bredvid.
+
+När ett nytt ord presenteras finns två val i en meny som dras ut från en flik vid högerkanten: *Jag kan redan det här ordet*
 (ordet hoppar över inlärningen och repeteras som vanligt) och *Studera inte det här ordet* (ordet
 pausas och kommer varken som nytt ord eller repetition; det går att ångra i några sekunder och
 att återuppta i ordlistan).
@@ -118,7 +121,7 @@ Enhetstester (logik, schemaläggning, ljudplan, synk mot en låtsasserver):
 npm test
 ```
 
-Webbläsartester (Playwright; bygger appen och kör 19 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar, eget uttal,
+Webbläsartester (Playwright; bygger appen och kör 21 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar, eget uttal, framstegsfält och meny,
 fel svar och förväxlingar, svit och ordlista). Första gången behövs webbläsaren:
 
 ```bash

@@ -220,6 +220,34 @@ function fitEarlier(out: QItem[], seen: string[], off: number, item: QItem, word
   return -1
 }
 
+/** Antal övningar ett nytt ord går igenom innan det är inlärt (en per övningstyp). */
+const LEARNING_STEPS = 5
+
+/** Hur mycket arbete som återstår i kön, räknat i steg: ett introduktionskort är ett steg plus
+ *  ordets inlärningsövningar, ett ord under inlärning har de övningar kvar som det inte klarat,
+ *  och en vanlig repetition eller ett omprov är ett steg. Extra övning räknas inte – den
+ *  kommer först när allt som var planerat är gjort.
+ *  Används till framstegsfältet, som visar hur stor del av passets innehåll som är avklarad
+ *  (inte hur mycket tid som gått). */
+export function workLeft(queue: QItem[], cards: Map<string, { learning_steps: number; state: number }>): number {
+  let left = 0
+  const counted = new Set<string>()
+  for (const q of queue) {
+    if (q.extra) continue
+    if (q.kind === 'intro') {
+      left += 1 + LEARNING_STEPS
+      counted.add(q.wordId)
+    } else if (q.learning) {
+      // Ordet kan stå flera gånger i kön; dess återstående inlärning räknas en gång.
+      if (counted.has(q.wordId)) continue
+      counted.add(q.wordId)
+      const c = cards.get(q.wordId)
+      left += Math.max(1, LEARNING_STEPS - (c && c.state !== State.Review ? c.learning_steps : 0))
+    } else left += 1
+  }
+  return left
+}
+
 /** Hur många ord som är påbörjade och inte pausade, alltså kan repeteras eller övas extra. */
 export function studiedCount(snap: Snapshot): number {
   let n = 0
