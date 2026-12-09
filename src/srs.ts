@@ -16,7 +16,6 @@ const scheduler = fsrs(
   }),
 )
 
-const DAY = 86_400_000
 
 export function newCard(now: number): CardData {
   const c = createEmptyCard(new Date(now))
@@ -225,12 +224,20 @@ export function pickExercise(word: Word, card: CardData, opts: PickOptions = {})
   return next === card.lastExercise && list.length > 1 ? list[(card.reps + 1) % list.length] : next
 }
 
+/** När ordet kommer igen, som text. Repetitioner räknas per dag (dygnet börjar 04:00), så
+ *  allt som ligger på en senare dag visas i dagar: ett ord som kommer "nästa dag" kan ligga
+ *  bara några timmar bort på klockan om man övar sent, men det är i morgon det kommer – inte
+ *  "om 3 h", vilket såg ut som att svaret varit fel. Timmar och minuter visas bara för sådant
+ *  som kommer igen samma dag (ord som håller på att läras in). */
 export function formatDue(due: number, now: number): string {
   const d = due - now
   if (d <= 0) return 'nu'
-  if (d < 3_600_000) return `om ${Math.max(1, Math.round(d / 60_000))} min`
-  if (d < DAY) return `om ${Math.round(d / 3_600_000)} h`
-  const days = Math.round(d / DAY)
-  if (days < 60) return `om ${days} ${days === 1 ? 'dag' : 'dagar'}`
+  const days = dayIndex(due) - dayIndex(now)
+  if (days <= 0) {
+    if (d < 3_600_000) return `om ${Math.max(1, Math.round(d / 60_000))} min`
+    return `om ${Math.round(d / 3_600_000)} h`
+  }
+  if (days === 1) return 'i morgon'
+  if (days < 60) return `om ${days} dagar`
   return `om ${Math.round(days / 30)} mån`
 }

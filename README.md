@@ -45,9 +45,21 @@ handlar om samma ord, så att det inte går att gissa rätt på längden.
 kan återupptas från startsidan senare samma dag, även om appen har stängts. Nästa dag (efter
 04:00) kastas det, eftersom schemat då har ändrats.
 
+När ett nytt ord presenteras finns två val utöver att börja öva: *Jag kan redan det här ordet*
+(ordet hoppar över inlärningen och repeteras som vanligt) och *Studera inte det här ordet* (ordet
+pausas och kommer varken som nytt ord eller repetition; det går att ångra i några sekunder och
+att återuppta i ordlistan).
+
+**Eget uttal:** läser rösten ett ord fel (kanji kan läsas på flera sätt) kan du trycka på
+*Fel uttal?* vid ordet – i introduktionen, i svarsrutan efter en fråga och i ordlistan – och
+skriva hur det ska låta, helst med hiragana. Texten används sedan varje gång ordet läses upp,
+även mitt i exempelmeningar.
+
 **Ett ord räknas som "Kan"** först när det klarat lyssna, svenska → japanska och
 japanska → svenska vid en repetition. Dra-övningar och flerval hjälper inlärningen men räknas inte
-som bevis. Repetitioner räknas per dag; dygnet börjar klockan 04:00.
+som bevis. Repetitioner räknas per dag; dygnet börjar klockan 04:00. Ett inlärt ord som ännu
+inte klarat alla tre kommer tillbaka varje dag tills det gjort det, och svarsrutan säger då
+"Kommer igen i morgon" och vilka färdigheter som återstår.
 
 **Fel svar:** samma övning för samma ord kommer tillbaka i passet tills du svarat rätt, och
 dessutom i morgon och en gång till inom tre dagar. Passet tar alltså inte slut med ett ord du
@@ -106,7 +118,7 @@ Enhetstester (logik, schemaläggning, ljudplan, synk mot en låtsasserver):
 npm test
 ```
 
-Webbläsartester (Playwright; bygger appen och kör 15 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar,
+Webbläsartester (Playwright; bygger appen och kör 19 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar, eget uttal,
 fel svar och förväxlingar, svit och ordlista). Första gången behövs webbläsaren:
 
 ```bash

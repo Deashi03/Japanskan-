@@ -657,3 +657,18 @@ ruby.furi.sent rt { font-size: 0.56em; }
 .resume-card { border-color: var(--accent); display: flex; flex-direction: column; gap: 8px; }
 .resume-card h2 { margin: 0; }
 .miss-btn { flex: none; }
+
+/* Eget uttal */
+.wc-speak { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; }
+.sheet-speak { display: flex; align-items: center; gap: 6px; flex: none; }
+.say-btn { font-size: 0.72rem; font-weight: 600; color: var(--muted); background: none; border: 0; padding: 4px 6px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; }
+.say-btn.set { color: var(--accent); }
+.say-editor input { font-size: 1.3rem; }
+.soon-note { color: inherit; }
+
+/* Val vid ett nytt ord, och ångra efter "Studera inte det här ordet" */
+.intro-choices { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.intro-choices .btn { flex: 1 1 160px; }
+.undo-bar { position: absolute; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 150px); z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--surface); border: 2px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2); animation: risein 0.25s backwards; }
+/* Uttalsrutan ligger över allt annat, även passets svarsruta. */
+.say-layer .modal-backdrop { z-index: 200; }

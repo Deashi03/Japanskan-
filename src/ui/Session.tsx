@@ -19,15 +19,17 @@ import {
   type Exercise,
   type QItem,
 } from '../session'
-import { autoRating, clearRetry, exercisesFor, formatDue, isDue, knownCard, newCard, pickExercise, Rating, schedule, State, withRetry } from '../srs'
+import { autoRating, clearRetry, exercisesFor, formatDue, isDue, isProblem, knownCard, missingSkills, newCard, pickExercise, Rating, schedule, State, withRetry } from '../srs'
 import { clearPass, savePass, type SavedPass } from '../saved'
 import { computeStats } from '../stats'
 import { actions, cachedSentences, getExtra, getSnap, loadExtras, uid } from '../store'
 import { syncNow } from '../sync'
-import type { CardData, Example, LogData, Word } from '../types'
-import { Furi, FuriText, Icon, Ja, SpeakButton, WordBreakdown, WordDistinctions, WordExamples, WordGrammar, WordHead } from './bits'
+import type { CardData, Example, LogData, Skill, Word } from '../types'
+import { FixSay, Furi, FuriText, Icon, Ja, SpeakButton, WordBreakdown, WordDistinctions, WordExamples, WordGrammar, WordHead } from './bits'
 import { Cloze, Matching, MultipleChoice, Sentence, Typing, type Result } from './Exercises'
 import { QuickSettings } from './QuickSettings'
+
+const SKILL_TEXT: Record<Skill, string> = { listen: 'lyssna', read: 'översätta till svenska', write: 'skriva på japanska' }
 
 const PRAISE = ['Rätt!', 'Snyggt!', 'Precis!', 'Bra jobbat!', 'いいね！', 'Perfekt!', 'すごい！']
 
@@ -37,6 +39,8 @@ interface Feedback {
   title: string
   words: Word[]
   nextDue?: number
+  /** Varför ordet kommer redan i morgon fast svaret var rätt: färdigheter som återstår, eller problemord. */
+  soon?: { skills: Skill[]; problem: boolean }
   canOverride?: boolean
   /** Exempelmening som visas efter ett rätt svar. */
   example?: { word: Word; ex: Example }
@@ -179,6 +183,8 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toast, setToast] = useState<{ id: number; text: string; level: number } | null>(null)
   const [missCounted, setMissCounted] = useState<Set<string>>(new Set())
+  // "Studera inte det här ordet": ordet och ersättaren, så länge ångra-knappen visas.
+  const [skipped, setSkipped] = useState<{ word: Word; replacement?: string } | null>(null)
   const noListen = useNoListen()
   const pausedRef = useRef(false)
   pausedRef.current = paused || settingsOpen
@@ -346,6 +352,37 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
     advance(replacement ? [{ wordId: replacement.id, kind: 'intro' }, ...rest] : rest)
   }
 
+  /** "Studera inte det här ordet": ordet pausas, så att det varken presenteras eller repeteras
+   *  (det går att återuppta i ordlistan). Nästa nya ord presenteras i stället. */
+  async function skipWord() {
+    if (turn?.kind !== 'intro') return
+    stopSpeaking()
+    const word = turn.word
+    const rest = queue.filter((q) => q !== turn.item)
+    const replacement = nextFresh(getSnap(), queue)
+    await actions.saveWords([{ ...word, suspended: true }])
+    setSkipped({ word, replacement: replacement?.id })
+    advance(replacement ? [{ wordId: replacement.id, kind: 'intro' }, ...rest] : rest)
+  }
+
+  /** Ångra: ordet studeras igen och presenteras nu. Ersättaren tas bort om den inte hunnit påbörjas. */
+  async function undoSkip() {
+    if (!skipped) return
+    const { word, replacement } = skipped
+    setSkipped(null)
+    const current = getSnap().words.get(word.id) ?? word
+    await actions.saveWords([{ ...current, suspended: false }])
+    const rest = queue.filter((q) => !(q.kind === 'intro' && q.wordId === replacement && !getSnap().cards.has(q.wordId)))
+    goTo([{ wordId: word.id, kind: 'intro' }, ...rest])
+  }
+
+  // Ångra-knappen visas i sex sekunder.
+  useEffect(() => {
+    if (!skipped) return
+    const t = setTimeout(() => setSkipped(null), 6000)
+    return () => clearTimeout(t)
+  }, [skipped])
+
   function onResult(results: Result[], ms: number, base: { queue: QItem[]; tally: Tally } = { queue, tally }, learned?: string) {
     if (turn?.kind !== 'quiz') return
     const { queue, tally } = base
@@ -358,6 +395,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
     const prevCards: [string, CardData][] = []
     const answered: Answered[] = []
     let nextDue: number | undefined
+    let soon: Feedback['soon']
     for (const r of results) {
       const item = turn.items.find((q) => q.wordId === r.wordId)
       if (!item) continue
@@ -398,7 +436,13 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
         cardOps.push([r.wordId, next])
       }
       answered.push({ item, correct: r.correct, stillLearning: !!item.learning && next.state !== State.Review, type })
-      if (results.length === 1 && graded && r.correct) nextDue = next.due
+      if (results.length === 1 && graded && r.correct) {
+        nextDue = next.due
+        // Ett inlärt ord som ännu inte klarat alla tre färdigheterna, eller som är ett problemord,
+        // kommer tillbaka redan nästa dag. Det sägs rakt ut, så att det inte ser ut som ett fel.
+        const left = next.state === State.Review ? missingSkills(next) : []
+        if (next.state === State.Review && (left.length || isProblem(next))) soon = { skills: left, problem: isProblem(next) }
+      }
       logOps.push([uid(), log])
     }
     // Förväxling: svarade man fel i en skrivövning med något som faktiskt är ett annat ord i
@@ -476,6 +520,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
       title: allCorrect ? PRAISE[Math.floor(Math.random() * PRAISE.length)] : type === 'match' ? 'Öva lite mer på' : 'Inte riktigt',
       words: type === 'match' && allCorrect ? [] : words,
       nextDue: allCorrect ? nextDue : undefined,
+      soon: allCorrect ? soon : undefined,
       canOverride: !allCorrect && (type === 'type_sv' || type === 'type_from_sv'),
       retryNote: !allCorrect && !turn.item.extra && type !== 'match' ? (turn.item.again ? 'again' : 'first') : undefined,
       matchMisses,
@@ -593,6 +638,12 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
           </div>
         </div>
       )}
+      {skipped && (
+        <div className="undo-bar" role="status">
+          <span><Ja className="strong">{skipped.word.word}</Ja> studeras inte.</span>
+          <button className="btn small" onClick={() => void undoSkip()}><Icon name="undo" size={16} /> Ångra</button>
+        </div>
+      )}
       {toast && (
         <div className={'toast' + (toast.level ? ` milestone l${Math.min(toast.level, 6)}` : '')} key={toast.id} onAnimationEnd={() => setToast(null)}>
           <Icon name="flame" size={toast.level ? 36 : 28} /> {toast.text}
@@ -642,9 +693,14 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
 
       {turn?.kind === 'intro' && phase === 'question' && (
         <footer className="session-foot">
-          <button className="btn ghost known-btn" onClick={() => void markKnown()}>
-            <Icon name="check" size={18} /> Jag kan redan det här ordet
-          </button>
+          <div className="intro-choices">
+            <button className="btn ghost known-btn" onClick={() => void markKnown()}>
+              <Icon name="check" size={18} /> Jag kan redan det här ordet
+            </button>
+            <button className="btn ghost known-btn skip-btn" onClick={() => void skipWord()}>
+              <Icon name="close" size={18} /> Studera inte det här ordet
+            </button>
+          </div>
           <button className="btn primary big" onClick={() => void introDone()}>{introStep < introParts(turn.word).length ? 'Nästa' : 'Börja öva'}</button>
         </footer>
       )}
@@ -667,7 +723,10 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
                   {missCounted.has(w.id) ? 'Kommer igen' : 'Öva igen'}
                 </button>
               ) : (
-                <SpeakButton text={w.word} small />
+                <span className="sheet-speak">
+                  <SpeakButton text={w.word} small />
+                  <FixSay word={w} />
+                </span>
               )}
             </div>
           ))}
@@ -689,6 +748,13 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
                 <div className="sheet-example-sv">{feedback.example.ex.sv}</div>
               </div>
               <SpeakButton text={feedback.example.ex.ja} small />
+            </div>
+          )}
+          {feedback.soon && (
+            <div className="sheet-note soon-note">
+              {feedback.soon.skills.length
+                ? `Rätt! Ordet kommer tillbaka varje dag tills det också har klarat: ${feedback.soon.skills.map((s) => SKILL_TEXT[s]).join(', ')}.`
+                : 'Rätt! Ordet har varit svårt på sistone, så det kommer tillbaka i morgon tills det sitter.'}
             </div>
           )}
           {feedback.learned && <div className="sheet-note">”{feedback.learned}” är sparat som godkänt svar.</div>}
