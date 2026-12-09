@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { jsonChunks, parseWordFile, splitDuplicates } from './importer'
 import { autoRating, clearRetry, dueRetries, exercisesFor, isDue, isProblem, knownCard, LEARNING_ORDER, missingSkills, REVIEW_ORDER, newCard, pickExercise, Rating, schedule, State, statusOf, withRetry } from './srs'
 import { dayIndex, dayStart, endOfDay } from './days'
-import { afterIntro, pickDistractors, buildExercise, buildQueue, buildReviewQueue, spread, studiedCount, WORD_GAP, checkReading, checkSwedish, extraQueue, findConfusion, freshWords, hintFor, meaningPrompt, nextFresh, overtimeQueue, pickExample, remainingReviews, shortMeaning, newQuota, requeue, type QItem } from './session'
+import { afterIntro, workLeft, pickDistractors, buildExercise, buildQueue, buildReviewQueue, spread, studiedCount, WORD_GAP, checkReading, checkSwedish, extraQueue, findConfusion, freshWords, hintFor, meaningPrompt, nextFresh, overtimeQueue, pickExample, remainingReviews, shortMeaning, newQuota, requeue, type QItem } from './session'
 import { dayKey, streaks } from './stats'
 import { isDark } from './fx'
 import { milestoneLevel, streakTier } from './streak'
@@ -732,6 +732,34 @@ describe('eget uttal', () => {
     const l = sayList([{ word: '大人', say: 'おとな' }, { word: '大人気', say: 'だいにんき' }])
     expect(applySay('大人気だ', l)).toBe('だいにんきだ')
     expect(applySay('大人だ', l)).toBe('おとなだ')
+  })
+})
+
+describe('framstegsfältet räknar innehåll, inte tid', () => {
+  const learning = (steps: number): CardData => ({ ...newCard(NOW), state: State.Learning, learning_steps: steps })
+  it('ett nytt ord är introduktionen plus fem övningar, en repetition är ett steg', () => {
+    const cards = new Map<string, CardData>()
+    expect(workLeft([{ wordId: 'a', kind: 'intro' }], cards)).toBe(6)
+    expect(workLeft([{ wordId: 'r', kind: 'quiz' }, { wordId: 'r2', kind: 'quiz', force: 'type_sv', retry: true, again: true }], cards)).toBe(2)
+    expect(workLeft([], cards)).toBe(0)
+  })
+  it('ett ord under inlärning har de övningar kvar som det inte klarat, räknat en gång', () => {
+    const cards = new Map([['a', learning(0)], ['b', learning(3)], ['c', learning(4)]])
+    expect(workLeft([{ wordId: 'a', kind: 'quiz', learning: true }], cards)).toBe(5)
+    expect(workLeft([{ wordId: 'b', kind: 'quiz', learning: true }], cards)).toBe(2)
+    expect(workLeft([{ wordId: 'c', kind: 'quiz', learning: true }, { wordId: 'c', kind: 'quiz', learning: true }], cards)).toBe(1)
+  })
+  it('extra övning räknas inte: när det planerade är gjort är fältet fullt', () => {
+    expect(workLeft([{ wordId: 'x', kind: 'quiz', extra: true }, { wordId: 'y', kind: 'quiz', extra: true }], new Map())).toBe(0)
+  })
+  it('ett pass med fem nya ord och tre repetitioner går från 0 till 100 % i jämna steg', () => {
+    // Fem nya ord (6 steg vardera) och tre repetitioner: 33 steg.
+    const queue: QItem[] = [...[0, 1, 2, 3, 4].map((i): QItem => ({ wordId: 'n' + i, kind: 'intro' })), ...[0, 1, 2].map((i): QItem => ({ wordId: 'r' + i, kind: 'quiz' }))]
+    expect(workLeft(queue, new Map())).toBe(33)
+    // Efter att ett ord presenterats och klarat två övningar: 3 steg gjorda, 30 kvar.
+    const cards = new Map([['n0', learning(2)]])
+    const later: QItem[] = [{ wordId: 'n0', kind: 'quiz', learning: true }, ...queue.slice(1)]
+    expect(workLeft(later, cards)).toBe(30)
   })
 })
 

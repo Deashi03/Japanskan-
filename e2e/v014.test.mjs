@@ -142,6 +142,7 @@ test('"Studera inte det här ordet": ordet pausas, nästa ord presenteras, och d
   const first = await shown()
   assert.equal(first, words[0].word)
 
+  await page.click('.intro-tab')
   await page.click('.skip-btn')
   await page.waitForSelector('.undo-bar')
   assert.match(await page.$eval('.undo-bar', (e) => e.innerText), new RegExp(first + '\\s*studeras inte'))
@@ -158,6 +159,7 @@ test('"Studera inte det här ordet": ordet pausas, nästa ord presenteras, och d
   assert.equal(!!(await wordRow(page, first)).suspended, false)
 
   // Välj bort det igen och låt ångra-knappen försvinna av sig själv efter några sekunder.
+  await page.click('.intro-tab')
   await page.click('.skip-btn')
   await page.waitForSelector('.undo-bar')
   await page.clock.runFor(6500)

@@ -15,6 +15,7 @@ import {
   requeue,
   shortMeaning,
   shuffle,
+  workLeft,
   type Answered,
   type Exercise,
   type QItem,
@@ -140,7 +141,7 @@ function useViewportFit(ref: RefObject<HTMLDivElement | null>) {
 
 /** Klocka och tidslinje. Ritar om sig själv fyra gånger i sekunden utan att resten av
  *  passet behöver ritas om (det var en källa till lagg). */
-function SessionClock({ elapsedRef, total, overtime, combo, answered, done }: { elapsedRef: RefObject<number>; total: number; overtime: boolean; combo: number; answered: number; done: number }) {
+function SessionClock({ elapsedRef, total, overtime, combo, answered, progress }: { elapsedRef: RefObject<number>; total: number; overtime: boolean; combo: number; answered: number; progress: number }) {
   const [, tick] = useState(0)
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 250)
@@ -148,13 +149,13 @@ function SessionClock({ elapsedRef, total, overtime, combo, answered, done }: { 
   }, [])
   const elapsed = elapsedRef.current ?? 0
   const mmss = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor((ms % 60_000) / 1000)).padStart(2, '0')}`
-  // Obegränsat pass: klockan räknar uppåt och fältet visar hur stor del av de ord som från början
-  // skulle repeteras som är gjorda.
+  // Fältet visar hur stor del av passets innehåll som är gjort – nya ord och repetitioner –
+  // inte hur mycket tid som gått. Tiden står i siffror bredvid.
   const unlimited = !Number.isFinite(total)
-  const pct = unlimited ? Math.min(100, done * 100) : Math.min(100, (elapsed / total) * 100)
+  const pct = Math.max(0, Math.min(100, progress * 100))
   return (
     <>
-      <div className="progress" role="progressbar" aria-label={unlimited ? 'Framsteg' : 'Tid'} aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+      <div className="progress" role="progressbar" aria-label="Framsteg" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
         <div className="progress-fill" style={{ transform: `scaleX(${pct / 100})` }}>
           {combo > 0 && <i className="shine" key={answered} />}
         </div>
@@ -170,6 +171,8 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
   const total = minutes === null ? Infinity : minutes * 60_000
   const [queue, setQueue] = useState<QItem[]>(() => resume?.queue ?? (review ? buildReviewQueue : buildQueue)(getSnap(), Date.now()))
   const startCount = useRef(resume?.startCount ?? Math.max(1, queue.length))
+  // Störst framsteg hittills, så att fältet aldrig backar (ett fel lägger till ett omprov).
+  const bestProgress = useRef(0)
   const [turnNo, setTurnNo] = useState(0)
   const [attempt, setAttempt] = useState(0)
   const [phase, setPhase] = useState<'question' | 'feedback' | 'summary'>('question')
@@ -590,6 +593,11 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
   if (phase === 'summary') return <Summary tally={tally} known={known} elapsed={elapsedRef.current} onExit={onExit} />
 
   const overtime = mode === 'overtime' || mode === 'asking' || mode === 'bonus'
+  // Gjorda steg (svar och presenterade ord) mot det som återstår i kön och det som väntar.
+  const doneSteps = tally.answered + tally.newWords + known
+  const leftSteps = workLeft([...queue, ...held], getSnap().cards)
+  bestProgress.current = Math.max(bestProgress.current, doneSteps + leftSteps > 0 ? doneSteps / (doneSteps + leftSteps) : 1)
+  const progress = bestProgress.current
   void extrasReady
 
   return (
@@ -598,7 +606,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
         <button className="icon-btn" onClick={finish} aria-label="Avsluta passet">
           <Icon name="close" />
         </button>
-        <SessionClock elapsedRef={elapsedRef} total={total} overtime={overtime} combo={tally.combo} answered={tally.answered} done={tally.answered / startCount.current} />
+        <SessionClock elapsedRef={elapsedRef} total={total} overtime={overtime} combo={tally.combo} answered={tally.answered} progress={progress} />
         <button className="icon-btn pause-btn" onClick={() => setSettingsOpen(true)} aria-label="Inställningar">
           <Icon name="gear" size={20} />
         </button>
@@ -691,16 +699,10 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
         )}
       </div>
 
+      {turn?.kind === 'intro' && phase === 'question' && <IntroMenu key={turnNo} onKnown={() => void markKnown()} onSkip={() => void skipWord()} />}
+
       {turn?.kind === 'intro' && phase === 'question' && (
         <footer className="session-foot">
-          <div className="intro-choices">
-            <button className="btn ghost known-btn" onClick={() => void markKnown()}>
-              <Icon name="check" size={18} /> Jag kan redan det här ordet
-            </button>
-            <button className="btn ghost known-btn skip-btn" onClick={() => void skipWord()}>
-              <Icon name="close" size={18} /> Studera inte det här ordet
-            </button>
-          </div>
           <button className="btn primary big" onClick={() => void introDone()}>{introStep < introParts(turn.word).length ? 'Nästa' : 'Börja öva'}</button>
         </footer>
       )}
@@ -770,6 +772,40 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
         </footer>
       )}
     </div>
+  )
+}
+
+/** Valen för ett nytt ord – "Jag kan redan det här ordet" och "Studera inte det här ordet" –
+ *  ligger i en meny som dras ut från högerkanten. En liten flik sticker ut vid kanten; ett tryck
+ *  på den drar ut menyn, och ett tryck utanför (eller på fliken igen) skjuter in den. Så tar
+ *  valen ingen plats på skärmen och ligger långt från "Nästa", där de var lätta att råka trycka på. */
+function IntroMenu({ onKnown, onSkip }: { onKnown: () => void; onSkip: () => void }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  return (
+    <>
+      <div className={'intro-scrim' + (open ? ' open' : '')} onClick={() => setOpen(false)} aria-hidden="true" />
+      <div className={'intro-drawer' + (open ? ' open' : '')}>
+        <button type="button" className="intro-tab" aria-expanded={open} aria-controls="intro-menu" aria-label={open ? 'Stäng menyn' : 'Fler val för ordet'} onClick={() => { fx.tap(); setOpen((o) => !o) }}>
+          <Icon name="back" size={18} />
+        </button>
+        <div className="intro-panel" id="intro-menu" role="menu" inert={!open}>
+          <button type="button" role="menuitem" className="intro-choice known-btn" onClick={onKnown}>
+            <span className="intro-choice-icon good"><Icon name="check" size={18} /></span>
+            <span><strong>Jag kan redan det här ordet</strong><small>Hoppar över inlärningen och repeteras som vanligt.</small></span>
+          </button>
+          <button type="button" role="menuitem" className="intro-choice skip-btn" onClick={onSkip}>
+            <span className="intro-choice-icon bad"><Icon name="close" size={18} /></span>
+            <span><strong>Studera inte det här ordet</strong><small>Ordet pausas och kommer inte igen. Går att ångra.</small></span>
+          </button>
+        </div>
+      </div>
+    </>
   )
 }
 
