@@ -1,8 +1,9 @@
-import { useMemo, type CSSProperties, type ReactNode } from 'react'
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { furigana, setReadingDict, type Seg } from '../furigana'
 import { canSpeak, speak } from '../fx'
 import { shortMeaning } from '../session'
-import { useStore } from '../store'
+import { actions, getSnap, useStore } from '../store'
 import type { Word } from '../types'
 
 const PATHS: Record<string, string> = {
@@ -53,6 +54,58 @@ export function SpeakButton({ text, small }: { text: string; small?: boolean }) 
     >
       <Icon name="sound" size={small ? 18 : 22} />
     </button>
+  )
+}
+
+/** "Uttal": öppnar rutan där man anger hur ett ord ska läsas upp när rösten läser det fel. */
+export function FixSay({ word }: { word: Word }) {
+  const [open, setOpen] = useState(false)
+  if (!canSpeak) return null
+  return (
+    <>
+      <button type="button" className={'say-btn' + (word.say ? ' set' : '')} onClick={(e) => { e.stopPropagation(); setOpen(true) }} title="Ändra hur ordet läses upp">
+        {word.say ? 'Eget uttal' : 'Fel uttal?'}
+      </button>
+      {/* Läggs direkt under sidans rot, så att rutan täcker hela skärmen även inifrån svarsrutan. */}
+      {open && createPortal(<SayEditor word={word} onClose={() => setOpen(false)} />, document.body)}
+    </>
+  )
+}
+
+/** Rösten läser ibland kanji med fel läsning. Här anger man texten som ska läsas i stället –
+ *  helst ordet i hiragana – och den används sedan varje gång ordet läses upp, även när det
+ *  står i en exempelmening. */
+export function SayEditor({ word, onClose }: { word: Word; onClose: () => void }) {
+  const [text, setText] = useState(word.say ?? word.reading)
+  const save = (say: string | undefined) => {
+    const current = getSnap().words.get(word.id) ?? word
+    void actions.saveWords([{ ...current, say }])
+    onClose()
+  }
+  const clean = text.trim()
+  return (
+    // Tangenttryck stannar här, så att Enter i rutan inte går vidare i passet bakom.
+    <div className="say-layer" onKeyDown={(e) => e.nativeEvent.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <Modal title="Uttal" onClose={onClose}>
+        <div className="form say-editor">
+          <p className="muted">
+            Läser rösten <Ja className="strong">{word.word}</Ja> fel? Skriv hur ordet ska låta, helst med hiragana. Texten används varje gång ordet läses upp, även i exempelmeningar.
+          </p>
+          <label className="field">
+            <span>Läs ordet som</span>
+            <input id="say-input" lang="ja" value={text} onChange={(e) => setText(e.target.value)} autoCapitalize="none" spellCheck={false} />
+          </label>
+          <div className="row wrap">
+            <button type="button" className="btn" disabled={!clean} onClick={() => speak(clean, undefined, true)}>Provlyssna</button>
+            <button type="button" className="btn ghost" onClick={() => speak(word.word, undefined, true)}>Så läser rösten själv</button>
+          </div>
+          <div className="row wrap">
+            <button type="button" className="btn primary" disabled={!clean} onClick={() => save(clean === word.word ? undefined : clean)}>Spara</button>
+            {word.say && <button type="button" className="btn ghost" onClick={() => save(undefined)}>Ta bort eget uttal</button>}
+          </div>
+        </div>
+      </Modal>
+    </div>
   )
 }
 
@@ -137,7 +190,10 @@ export function WordHead({ word }: { word: Word }) {
           <div className="wc-reading"><Ja>{word.reading}</Ja></div>
           <div className="wc-word" style={{ '--len': Math.max(2, [...word.word].length) } as CSSProperties}><Ja>{word.word}</Ja></div>
         </div>
-        <SpeakButton text={word.word} />
+        <div className="wc-speak">
+          <SpeakButton text={word.word} />
+          <FixSay word={word} />
+        </div>
       </div>
       <p className="wc-meaning">{word.meaning}</p>
     </>

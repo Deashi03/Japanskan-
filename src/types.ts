@@ -42,6 +42,8 @@ export interface Word {
   formCount?: number
   /** Andra ord (id) som man har blandat ihop det här ordet med i skrivövningar. */
   confusable?: string[]
+  /** Eget uttal: texten talsyntesen ska läsa i stället för ordet, när den läser kanjin fel. */
+  say?: string
 }
 
 /** FSRS-kortets tillstånd, med datum som millisekunder så det går att spara som JSON. */

@@ -1,4 +1,5 @@
 import { getSnap } from './store'
+import { applySay, sayList, type SayList } from './say'
 import { milestoneLevel, streakTier } from './streak'
 
 // ---------------------------------------------------------------- Ljud
@@ -480,8 +481,21 @@ export const canSpeak = typeof speechSynthesis !== 'undefined'
 // Ökar för varje ny uppläsning, så att en väntande fortsättning vet om den har blivit avbruten.
 let speechRun = 0
 
-function utter(text: string): SpeechSynthesisUtterance {
-  const u = new SpeechSynthesisUtterance(text)
+// Egna uttal (se say.ts), omräknade när orden ändras.
+let sayFor = -1
+let sayCache: SayList = []
+function pronounced(text: string): string {
+  const snap = getSnap()
+  if (snap.version !== sayFor) {
+    sayFor = snap.version
+    sayCache = sayList(snap.words.values())
+  }
+  return sayCache.length ? applySay(text, sayCache) : text
+}
+
+/** `raw`: läs texten precis som den står, utan egna uttal (används när man provlyssnar). */
+function utter(text: string, raw = false): SpeechSynthesisUtterance {
+  const u = new SpeechSynthesisUtterance(raw ? text : pronounced(text))
   u.lang = 'ja-JP'
   const v = voices.find((v) => v.lang.replace('_', '-').startsWith('ja'))
   if (v) u.voice = v
@@ -490,14 +504,14 @@ function utter(text: string): SpeechSynthesisUtterance {
 }
 
 /** Läser upp en japansk text. Avbryter det som eventuellt redan läses. */
-export function speak(text: string, onDone?: () => void) {
-  speakAll([text], 0, 0, onDone)
+export function speak(text: string, onDone?: () => void, raw = false) {
+  speakAll([text], 0, 0, onDone, raw)
 }
 
 /** Läser upp flera texter i följd med en paus emellan. Nästa text startar först när den
  *  förra har lästs klart och pausen har gått; en ny uppläsning eller `stopSpeaking`
  *  avbryter resten. */
-export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: () => void) {
+export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: () => void, raw = false) {
   const queue = texts.filter(Boolean)
   if (!canSpeak || !queue.length) {
     onDone?.()
@@ -508,7 +522,7 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
   const next = (i: number) => {
     if (run !== speechRun) return
     if (i >= queue.length) return onDone?.()
-    const u = utter(queue[i])
+    const u = utter(queue[i], raw)
     let done = false
     const after = () => {
       if (done) return

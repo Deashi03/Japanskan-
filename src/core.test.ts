@@ -10,6 +10,8 @@ import { dayKey, streaks } from './stats'
 import { isDark } from './fx'
 import { milestoneLevel, streakTier } from './streak'
 import { passLeft, validPass, type SavedPass } from './saved'
+import { applySay, sayList } from './say'
+import { formatDue } from './srs'
 import { furigana } from './furigana'
 import type { Snapshot } from './store'
 import { DEFAULT_SETTINGS, type CardData, type Word } from './types'
@@ -684,6 +686,52 @@ describe('import av AI-svar som inte är perfekta', () => {
     expect(parseWordFile('Jag kan tyvärr inte hjälpa till med det.').errors[0]).toMatch(/ingen JSON/)
     expect(parseWordFile('{"ord": []}').errors[0]).toMatch(/ingen lista "words"/)
     expect(parseWordFile(file([{ word: '犬' }])).errors[0]).toMatch(/saknar "reading", "meaning"/)
+  })
+})
+
+describe('när ordet kommer igen', () => {
+  const at = (h: number, m = 0) => new Date(2026, 5, 10, h, m).getTime()
+  it('nästa dag visas som "i morgon", även när det bara är några timmar dit på klockan', () => {
+    // Ett inlärt ord som inte klarat alla färdigheter schemaläggs till nästa dygn (04:00).
+    // Klockan 01:00 är det tre timmar dit – men det är i morgon ordet kommer, inte "om 3 h".
+    expect(formatDue(endOfDay(at(1)), at(1))).toBe('i morgon')
+    expect(formatDue(endOfDay(at(22)), at(22))).toBe('i morgon')
+    expect(formatDue(endOfDay(at(10)), at(10))).toBe('i morgon')
+    // Schemat självt: rätt svar på ett inlärt ord som saknar färdigheter ger just nästa dygn.
+    const card: CardData = { ...newCard(at(1) - 20 * DAY), state: State.Review, stability: 20, difficulty: 5, due: at(1) - DAY, last_review: at(1) - 20 * DAY, reps: 5 }
+    const next = schedule(card, Rating.Good, at(1), 'type_sv')
+    expect(next.due).toBe(endOfDay(at(1)))
+    expect(formatDue(next.due, at(1))).toBe('i morgon')
+  })
+  it('samma dag visas i minuter och timmar, senare dagar i dagar och månader', () => {
+    expect(formatDue(at(12, 10), at(12))).toBe('om 10 min')
+    expect(formatDue(at(15), at(12))).toBe('om 3 h')
+    expect(formatDue(at(12) - 1, at(12))).toBe('nu')
+    expect(formatDue(at(12) + 3 * DAY, at(12))).toBe('om 3 dagar')
+    expect(formatDue(at(12) + 90 * DAY, at(12))).toBe('om 3 mån')
+    // Strax före dygnsgränsen: 03:50 → 04:10 är nästa dag.
+    expect(formatDue(at(4, 10), at(3, 50))).toBe('i morgon')
+  })
+})
+
+describe('eget uttal', () => {
+  const list = sayList([{ word: '人気', say: 'にんき' }, { word: '今日', say: 'きょう' }, { word: '方', say: 'かた' }, { word: '犬' }, { word: '猫', say: '猫' }, { word: '雨', say: '  ' }])
+  it('bara ord med ett eget uttal som skiljer sig från skriften tas med', () => {
+    expect(list.map(([w]) => w).sort()).toEqual(['人気', '今日', '方'].sort())
+  })
+  it('ordet byts ut både ensamt och mitt i en mening', () => {
+    expect(applySay('人気', list)).toBe('にんき')
+    expect(applySay('今日は人気のない道を歩いた。', list)).toBe('きょうはにんきのない道を歩いた。')
+    expect(applySay('犬がいる。', list)).toBe('犬がいる。')
+  })
+  it('ord på ett tecken byts bara när de står ensamma', () => {
+    expect(applySay('方', list)).toBe('かた')
+    expect(applySay('その方法はいい。', list)).toBe('その方法はいい。')
+  })
+  it('längre ord går före kortare', () => {
+    const l = sayList([{ word: '大人', say: 'おとな' }, { word: '大人気', say: 'だいにんき' }])
+    expect(applySay('大人気だ', l)).toBe('だいにんきだ')
+    expect(applySay('大人だ', l)).toBe('おとなだ')
   })
 })
 
