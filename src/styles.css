@@ -678,19 +678,20 @@ ruby.furi.sent rt { font-size: 0.56em; }
 .intro-scrim.open { opacity: 1; pointer-events: auto; }
 .intro-drawer {
   position: absolute; right: 0; top: 52%; z-index: 21; display: flex; align-items: center;
-  transform: translate(calc(100% - 30px), -50%);
+  transform: translate(calc(100% - 13px), -50%);
   transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .intro-drawer.open { transform: translate(0, -50%); }
+/* Fliken är smalare än marginalen bredvid ordkortet (16 px), så att den aldrig ligger ovanpå
+   kortet. Ytan man kan trycka på är större än det som syns, men når inte in till kortets innehåll. */
 .intro-tab {
-  flex: none; width: 30px; height: 68px; padding: 0; display: grid; place-items: center; cursor: pointer;
-  color: var(--accent); background: var(--accent-soft); border: 2px solid var(--accent); border-right: 0;
-  border-radius: 18px 0 0 18px; box-shadow: -4px 4px 14px rgba(0, 0, 0, 0.22);
+  position: relative; flex: none; width: 13px; height: 58px; padding: 0; display: grid; place-items: center; cursor: pointer;
+  color: var(--accent); background: var(--accent-soft); border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent); border-right: 0;
+  border-radius: 10px 0 0 10px; box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.18);
 }
-.intro-tab .icon, .intro-tab svg { transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
+.intro-tab svg { width: 11px; height: 11px; transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
 .intro-drawer.open .intro-tab svg { transform: rotate(180deg); }
-.intro-tab::after { content: ''; position: absolute; inset: -10px -4px -10px -12px; }
-.intro-tab { position: relative; }
+.intro-tab::after { content: ''; position: absolute; inset: -12px 0 -12px -19px; }
 .intro-panel {
   width: min(78vw, 310px); display: flex; flex-direction: column; gap: 8px; padding: 12px;
   background: var(--surface); border: 2px solid var(--line); border-right: 0; border-radius: 20px 0 0 20px;
