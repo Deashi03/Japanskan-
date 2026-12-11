@@ -64,6 +64,9 @@ test('valen för ett nytt ord ligger i en meny som dras ut från högerkanten', 
   const tab = await page.$('.intro-tab')
   const tb = await tab.boundingBox()
   assert.ok(tb.x + tb.width <= width + 1 && tb.x >= width - 40, `fliken sitter vid högerkanten: ${JSON.stringify(tb)}`)
+  // Fliken ryms i marginalen: den ligger inte ovanpå ordkortet.
+  const card = await (await page.$('.intro')).boundingBox()
+  assert.ok(tb.x >= card.x + card.width, `fliken (${tb.x}) ligger utanför kortet (${card.x + card.width})`)
   assert.equal(await tab.getAttribute('aria-expanded'), 'false')
   const panelClosed = await (await page.$('.intro-panel')).boundingBox()
   assert.ok(panelClosed.x >= width - 1, 'menyn är utanför skärmen när den är stängd')
