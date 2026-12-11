@@ -1,9 +1,47 @@
-import { useMemo, useState } from 'react'
-import { fx } from '../fx'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { audioStatus, canSpeak, currentVoice, fx, getVoiceChoice, listVoices, onVoices, setVoiceChoice, speak } from '../fx'
 import { actions, db, mergeRemote, useStore } from '../store'
 import { signIn, signOut, signUp, syncNow, useSync } from '../sync'
 import type { Row, Settings, ThemeMode } from '../types'
 import pkg from '../../package.json'
+
+/** Val av japansk röst och ett prov av ljudet, med ljudmotorns läge utskrivet så att ett fel
+ *  går att beskriva ("läge: suspended", "ingen japansk röst" och så vidare). */
+function SoundCheck() {
+  // Listan med röster kommer ofta en stund efter start på iPhone; räknaren ritar om när den ändras.
+  const [tick, setTick] = useState(0)
+  useSyncExternalStore((l) => onVoices(() => { setTick((n) => n + 1); l() }), () => 0)
+  const [status, setStatus] = useState<ReturnType<typeof audioStatus> | null>(null)
+  const voices = useMemo(() => listVoices(), [tick])
+  const choice = getVoiceChoice()
+  const active = currentVoice()
+  return (
+    <>
+      {canSpeak && (
+        <label className="setting" id="voice-setting">
+          <span>Japansk röst<small>{voices.length ? `Används nu: ${active?.name ?? '–'}` : 'Enheten har ingen japansk röst installerad.'}</small></span>
+          {voices.length > 0 && <select value={voices.some((v) => v.voiceURI === choice) ? choice : ''} onChange={(e) => { setVoiceChoice(e.target.value); setTimeout(() => speak('こんにちは。今日はいい天気ですね。', undefined, true), 50) }}>
+            <option value="">Automatiskt (bästa röst)</option>
+            {voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name}</option>)}
+          </select>}
+        </label>
+      )}
+      <div className="setting">
+        <span>Testa ljudet<small>Spelar en ljudeffekt och läser en mening.</small></span>
+        <button type="button" className="btn small" id="sound-test" onClick={() => {
+          fx.correct(5)
+          setTimeout(() => speak('こんにちは。今日はいい天気ですね。', undefined, true), 900)
+          setTimeout(() => setStatus(audioStatus()), 300)
+        }}>Testa</button>
+      </div>
+      {status && (
+        <p className="muted small" id="sound-status">
+          Ljudmotor: {status.state} · {status.sampleRate} Hz · {status.latencyMs} ms fördröjning · ljudläge: {status.session} · röst: {status.voice} ({status.voices} japanska röster)
+        </p>
+      )}
+    </>
+  )
+}
 
 function Toggle({ label, hint, value, onChange }: { label: string; hint?: string; value: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -68,6 +106,7 @@ export function SettingsView() {
             </div>
           </div>
         )}
+        <SoundCheck />
         <Toggle label="Läs upp nya ord automatiskt" hint="Ordet och exempelmeningarna" value={s.autoSpeak} onChange={(v) => set({ autoSpeak: v })} />
         <Toggle label="Vibration" hint="Fungerar på Android" value={s.haptics} onChange={(v) => set({ haptics: v })} />
       </section>

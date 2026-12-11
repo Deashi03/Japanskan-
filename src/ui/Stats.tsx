@@ -7,15 +7,16 @@ import { Icon } from './bits'
 const WEEKDAY = ['sön', 'mån', 'tis', 'ons', 'tors', 'fre', 'lör']
 const dateLabel = (ts: number) => new Date(ts).toLocaleDateString('sv-SE', { day: 'numeric', month: 'short' })
 
-function Bars({ data, unit, labelEvery = 1 }: { data: { ts: number; value: number; today?: boolean }[]; unit: string; labelEvery?: number }) {
+function Bars({ data, unit, labelEvery = 1 }: { data: { ts: number; value: number; today?: boolean; frozen?: boolean }[]; unit: string; labelEvery?: number }) {
   const max = Math.max(1, ...data.map((d) => d.value))
   return (
     <div className="bars" role="img" aria-label={data.map((d) => `${dateLabel(d.ts)}: ${d.value} ${unit}`).join(', ')}>
       {data.map((d, i) => (
         <div className="bar-col" key={i} tabIndex={0}>
-          <div className="bar-tip">{d.value} {unit}<br /><span>{d.today ? 'i dag' : dateLabel(d.ts)}</span></div>
+          <div className="bar-tip">{d.frozen ? 'Streak freeze' : `${d.value} ${unit}`}<br /><span>{d.today ? 'i dag' : dateLabel(d.ts)}</span></div>
           <div className="bar-track">
             {(d.value === max && d.value > 0) && <span className="bar-value">{d.value}</span>}
+            {d.frozen && <span className="bar-frozen" title="Räddad av en streak freeze"><Icon name="snow" size={14} /></span>}
             <div className={'bar' + (d.value === 0 ? ' zero' : '')} style={{ height: `${(d.value / max) * 100}%` }} />
           </div>
           <span className={'bar-label' + (d.today ? ' today' : '')}>{(data.length - 1 - i) % labelEvery === 0 ? (d.today ? 'i dag' : WEEKDAY[new Date(d.ts).getDay()]) : ''}</span>
@@ -46,6 +47,10 @@ export function StatsView() {
         <div className="tile hero"><strong>{s.learned}</strong><span>lärda ord av {s.words}</span></div>
         <div className="tile"><strong className="with-icon"><Icon name="flame" size={22} />{s.current}</strong><span>dagar i rad</span></div>
         <div className="tile"><strong>{s.longest}</strong><span>längsta streak</span></div>
+        <div className="tile" id="freeze-tile">
+          <strong className="with-icon"><Icon name="snow" size={22} />{s.freezes}</strong>
+          <span>streak freeze · nästa om {s.nextFreezeIn} {s.nextFreezeIn === 1 ? 'dag' : 'dagar'}</span>
+        </div>
         <div className="tile"><strong>{s.weekTotal ? Math.round(s.weekAccuracy * 100) + '%' : '–'}</strong><span>rätt senaste 7 dagarna</span></div>
         <div className="tile"><strong>{s.minutes}</strong><span>minuter övat totalt</span></div>
         <div className="tile"><strong>{s.problems}</strong><span>problemord</span></div>
@@ -68,7 +73,8 @@ export function StatsView() {
       <section className="card">
         <h2>Svar per dag</h2>
         <p className="muted small">Senaste 14 dagarna</p>
-        <Bars unit="svar" labelEvery={2} data={s.history.map((d, i) => ({ ts: d.ts, value: d.total, today: i === 13 }))} />
+        <Bars unit="svar" labelEvery={2} data={s.history.map((d, i) => ({ ts: d.ts, value: d.total, today: i === 13, frozen: s.frozen.includes(d.key) }))} />
+        <p className="muted small">Var tionde dag i rad ger en streak freeze. Missar du en dag används den av sig själv, så att din streak ligger kvar.</p>
       </section>
 
       <section className="card">

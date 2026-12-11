@@ -862,6 +862,7 @@ function Summary({ tally, known, elapsed, onExit }: { tally: Tally; known: numbe
             </div>
           ))}
         </div>
+        {stats.earnedToday && <p className="freeze-earned rise-late"><Icon name="snow" size={18} /> Du har fått en streak freeze!</p>}
         {known > 0 && <p className="muted rise-late">{known} ord markerade som ”kan redan”</p>}
         {tally.bestCombo >= 3 && <p className="muted rise-late">Längsta svit: {tally.bestCombo} rätt i rad</p>}
       </div>

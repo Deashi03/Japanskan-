@@ -72,6 +72,15 @@ ordlistan visas det ordet ("Du tänkte på …"), paret sparas och ordet övas i
 I dra-övningen räknas ett feldrag inte som fel, men svarsrutan har knappen *Öva igen* för de ord
 du vill få tillbaka som omprov.
 
+**Streak freeze:** var tionde dag i rad ger en kupong. Missar du en dag används en kupong av sig
+själv, så att din streak ligger kvar (den växer inte den dagen). Utan kupong nollställs den.
+Kupongerna syns bredvid streaken på startsidan och i statistiken, och räknas fram ur vilka dagar
+du har övat, så de blir lika på alla enheter.
+
+**Röst:** under *Inställningar → Ljud* väljs den japanska rösten. Appen väljer själv en naturlig
+röst framför de syntetiska som nyare iPhone ofta listar först, och du kan byta själv. *Testa
+ljudet* spelar en effekt och en mening och skriver ut ljudmotorns läge, till hjälp vid felsökning.
+
 **Bara repetera:** på startsidan finns ett andra pass utan nya ord. Det tar bara ord du redan har
 börjat med, på 5, 10, 15 eller 20 minuter eller obegränsat. Ett obegränsat pass räknar tiden
 uppåt, tar först dagens repetitioner och fortsätter sedan med extra övning tills du avslutar det.
@@ -121,7 +130,7 @@ Enhetstester (logik, schemaläggning, ljudplan, synk mot en låtsasserver):
 npm test
 ```
 
-Webbläsartester (Playwright; bygger appen och kör 21 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar, eget uttal, framstegsfält och meny,
+Webbläsartester (Playwright; bygger appen och kör 24 scenarier: första passet, lyssningsövningar, repetitionspass, pausat pass, import av AI-svar, eget uttal, framstegsfält och meny, streak freeze, röstval,
 fel svar och förväxlingar, svit och ordlista). Första gången behövs webbläsaren:
 
 ```bash
