@@ -47,9 +47,26 @@ export function Home({ onStart, onResume, onImport }: { onStart: (minutes: numbe
           <Icon name="flame" size={26} />
           <strong>{stats.current}</strong>
           <span>{stats.current === 1 ? 'dag' : 'dagar'}</span>
+          {stats.freezes > 0 && (
+            <span className="freeze-count" title={`${stats.freezes} streak freeze: räddar streaken om du missar en dag`} aria-label={`${stats.freezes} streak freeze`}>
+              <Icon name="snow" size={16} />{stats.freezes}
+            </span>
+          )}
         </div>
       </header>
 
+      {stats.frozenYesterday && (
+        <div className="notice freeze-note" id="freeze-used">
+          <Icon name="snow" size={18} />
+          <span>Du övade inte i går, men en streak freeze räddade din streak. {stats.freezes > 0 ? `Du har ${stats.freezes} kvar.` : 'Det var din sista.'}</span>
+        </div>
+      )}
+      {stats.earnedToday && (
+        <div className="notice freeze-note" id="freeze-earned">
+          <Icon name="snow" size={18} />
+          <span>{stats.current} dagar i rad! Du har fått en streak freeze. Den används av sig själv om du missar en dag.</span>
+        </div>
+      )}
       {empty ? (
         <div className="card center">
           <p>Du har inga ord än. Låt en AI skapa en ordlista åt dig och importera filen här.</p>

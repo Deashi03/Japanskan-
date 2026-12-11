@@ -1,5 +1,6 @@
 import { getSnap } from './store'
 import { applySay, sayList, type SayList } from './say'
+import { japaneseVoices, pickVoice } from './voice'
 import { milestoneLevel, streakTier } from './streak'
 
 // ---------------------------------------------------------------- Ljud
@@ -128,7 +129,24 @@ if (typeof window !== 'undefined') {
   // Spara batteri när appen inte syns; ljudet väcks igen vid nästa tryckning.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && engine?.ctx.state === 'running') void engine.ctx.suspend()
+    // Tillbaka i appen mitt i ett pass: väck ljudet direkt i stället för vid nästa tryckning.
+    // (iPhone kan också ha avbrutit ljudet själv, t.ex. vid ett samtal – läget heter då "interrupted".)
+    else if (document.visibilityState === 'visible' && sessionActive && engine && engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => {})
   })
+}
+
+/** Ljudmotorns läge, för felsökning i inställningarna. */
+export function audioStatus() {
+  const ctx = engine?.ctx as (AudioContext & { outputLatency?: number }) | undefined
+  const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
+  return {
+    state: ctx ? (ctx.state as string) : 'inte startad',
+    sampleRate: ctx?.sampleRate ?? 0,
+    latencyMs: ctx ? Math.round(((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000) : 0,
+    session: session?.type ?? 'saknas',
+    voice: currentVoice()?.name ?? 'ingen japansk röst',
+    voices: listVoices().length,
+  }
 }
 
 /** Hur många millisekunder ljudet når örat efter att det startats. Enheten rapporterar
@@ -470,11 +488,42 @@ export const fx = {
 // ---------------------------------------------------------------- Uppläsning
 
 let voices: SpeechSynthesisVoice[] = []
+const voiceListeners = new Set<() => void>()
 if (typeof speechSynthesis !== 'undefined') {
-  const load = () => (voices = speechSynthesis.getVoices())
+  const load = () => {
+    voices = speechSynthesis.getVoices()
+    voiceListeners.forEach((l) => l())
+  }
   load()
   speechSynthesis.addEventListener?.('voiceschanged', load)
 }
+
+// Vilken röst man valt sparas på enheten (rösterna heter olika på olika enheter).
+const VOICE_KEY = 'voice'
+export const getVoiceChoice = (): string => {
+  try {
+    return localStorage.getItem(VOICE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+export function setVoiceChoice(uri: string) {
+  try {
+    if (uri) localStorage.setItem(VOICE_KEY, uri)
+    else localStorage.removeItem(VOICE_KEY)
+  } catch {
+    /* valet gäller då bara tills appen stängs */
+  }
+  voiceListeners.forEach((l) => l())
+}
+/** De japanska röster som finns på enheten, bästa först. */
+export const listVoices = () => japaneseVoices(voices)
+export function onVoices(l: () => void) {
+  voiceListeners.add(l)
+  return () => voiceListeners.delete(l)
+}
+/** Rösten som används just nu. */
+export const currentVoice = () => pickVoice(voices, getVoiceChoice())
 
 export const canSpeak = typeof speechSynthesis !== 'undefined'
 
@@ -497,7 +546,9 @@ function pronounced(text: string): string {
 function utter(text: string, raw = false): SpeechSynthesisUtterance {
   const u = new SpeechSynthesisUtterance(raw ? text : pronounced(text))
   u.lang = 'ja-JP'
-  const v = voices.find((v) => v.lang.replace('_', '-').startsWith('ja'))
+  // Rösterna kan ha kommit efter att appen startade (på iPhone laddas de sent).
+  if (!voices.length && canSpeak) voices = speechSynthesis.getVoices()
+  const v = currentVoice()
   if (v) u.voice = v
   u.rate = 0.9
   return u

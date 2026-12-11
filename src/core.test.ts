@@ -10,6 +10,7 @@ import { dayKey, streaks } from './stats'
 import { isDark } from './fx'
 import { milestoneLevel, streakTier } from './streak'
 import { passLeft, validPass, type SavedPass } from './saved'
+import { japaneseVoices, pickVoice } from './voice'
 import { applySay, sayList } from './say'
 import { formatDue } from './srs'
 import { furigana } from './furigana'
@@ -760,6 +761,88 @@ describe('framstegsfältet räknar innehåll, inte tid', () => {
     const cards = new Map([['n0', learning(2)]])
     const later: QItem[] = [{ wordId: 'n0', kind: 'quiz', learning: true }, ...queue.slice(1)]
     expect(workLeft(later, cards)).toBe(30)
+  })
+})
+
+describe('streak freeze', () => {
+  const today = dayIndex(NOW)
+  const key = (offset: number) => dayKey(NOW + offset * DAY)
+  /** Dagar man övat, som avstånd från i dag (0 = i dag, -1 = i går …). */
+  const practiced = (...offsets: number[]) => new Set(offsets.map(key))
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  // Kuponger gäller från långt tillbaka i de här testerna, om inget annat sägs.
+  const s = (days: Set<string>, since = today - 1000) => streaks(days, NOW, since)
+
+  it('var tionde dag i rad ger en kupong', () => {
+    expect(s(practiced(...range(-8, 0)))).toMatchObject({ current: 9, freezes: 0, nextFreezeIn: 1, earnedToday: false })
+    expect(s(practiced(...range(-9, 0)))).toMatchObject({ current: 10, freezes: 1, nextFreezeIn: 10, earnedToday: true })
+    expect(s(practiced(...range(-24, 0)))).toMatchObject({ current: 25, freezes: 2, nextFreezeIn: 5, earnedToday: false })
+    // Tionde dagen var i går: kupongen finns, men den tjänades inte i dag.
+    expect(s(practiced(...range(-10, -1)))).toMatchObject({ current: 10, freezes: 1, earnedToday: false, doneToday: false })
+  })
+  it('en missad dag använder en kupong, och streaken ligger kvar', () => {
+    // Tolv dagar i rad, sedan en missad dag (i går), och övat i dag.
+    const r = s(practiced(...range(-13, -2), 0))
+    expect(r).toMatchObject({ current: 13, freezes: 0, frozenYesterday: true })
+    expect(r.frozen).toEqual([key(-1)])
+    // Utan övning i dag: gårdagen är räddad, och dagen i dag räknas inte som missad än.
+    expect(s(practiced(...range(-13, -2)))).toMatchObject({ current: 12, freezes: 0, frozenYesterday: true, doneToday: false })
+  })
+  it('utan kupong nollställs streaken', () => {
+    expect(s(practiced(...range(-7, -2), 0))).toMatchObject({ current: 1, freezes: 0, frozenYesterday: false })
+    // En kupong räcker till en dag: två missade dagar i rad bryter streaken.
+    expect(s(practiced(...range(-14, -3), 0))).toMatchObject({ current: 1, freezes: 0, longest: 12 })
+    // Två kuponger räcker till två dagar.
+    expect(s(practiced(...range(-23, -3), 0))).toMatchObject({ current: 22, freezes: 0 })
+  })
+  it('en räddad dag räknas inte in i streaken och ger ingen kupong', () => {
+    // 19 dagar, en räddad dag, sedan en dag till: det är dag 20 som ger nästa kupong.
+    const r = s(practiced(...range(-20, -2), 0))
+    expect(r).toMatchObject({ current: 20, freezes: 1, earnedToday: true })
+  })
+  it('kuponger används inte på dagar före införandet: den historien skrivs inte om', () => {
+    // Tolv dagar i rad för länge sedan, en lucka, och sedan elva dagar i rad fram till i dag.
+    const days = practiced(...range(-30, -19), ...range(-10, 0))
+    // Med kuponger sedan urminnes tider hade luckan (sju dagar) brutit streaken ändå …
+    expect(s(days)).toMatchObject({ current: 11, freezes: 1 })
+    // … och införs kupongerna i dag finns den som tjänats i den pågående streaken, inte fler.
+    expect(streaks(days, NOW, today)).toMatchObject({ current: 11, freezes: 1 })
+    // En enda missad dag före införandet bröt streaken på riktigt, även om man hade tio dagar före.
+    const gap = practiced(...range(-15, -4), ...range(-2, 0))
+    expect(streaks(gap, NOW, today)).toMatchObject({ current: 3, freezes: 0 })
+    expect(streaks(gap, NOW, today - 100)).toMatchObject({ current: 15, freezes: 0 })
+  })
+  it('den som redan har tio dagar i rad när det införs har sin kupong direkt', () => {
+    expect(streaks(practiced(...range(-13, 0)), NOW, today)).toMatchObject({ current: 14, freezes: 1 })
+    expect(streaks(practiced(...range(-13, -1)), NOW, today)).toMatchObject({ current: 13, freezes: 1, doneToday: false })
+  })
+  it('inga dagar alls ger nollor', () => {
+    expect(s(new Set())).toMatchObject({ current: 0, longest: 0, freezes: 0, doneToday: false, frozenYesterday: false })
+  })
+})
+
+describe('val av japansk röst', () => {
+  const v = (name: string, lang = 'ja-JP') => ({ name, lang, voiceURI: 'uri:' + name, localService: true })
+  it('syntetiska röster väljs inte före de naturliga, även om de står först i listan', () => {
+    const list = [v('Eddy'), v('Flo'), v('Grandma'), v('Kyoko'), v('Reed'), v('Samantha', 'en-US'), v('O-ren')]
+    expect(pickVoice(list)?.name).toBe('Kyoko')
+    expect(japaneseVoices(list).map((x) => x.name).slice(0, 2)).toEqual(['Kyoko', 'O-ren'])
+    expect(japaneseVoices(list).some((x) => x.name === 'Samantha')).toBe(false)
+  })
+  it('en förbättrad röst går före standardrösten', () => {
+    expect(pickVoice([v('Kyoko'), v('Kyoko (Förbättrad)'), v('Eddy')])?.name).toBe('Kyoko (Förbättrad)')
+    expect(pickVoice([v('Kyoko'), v('Siri röst 1')])?.name).toBe('Siri röst 1')
+  })
+  it('den röst man valt själv används om den finns kvar, annars den bästa', () => {
+    const list = [v('Kyoko'), v('Eddy'), v('O-ren')]
+    expect(pickVoice(list, 'uri:O-ren')?.name).toBe('O-ren')
+    expect(pickVoice(list, 'uri:Eddy')?.name).toBe('Eddy')
+    expect(pickVoice(list, 'uri:finns-inte')?.name).toBe('Kyoko')
+  })
+  it('finns bara syntetiska röster används en av dem, och utan japansk röst ingen', () => {
+    expect(pickVoice([v('Eddy'), v('Flo')])?.name).toBe('Eddy')
+    expect(pickVoice([v('Samantha', 'en-US')])).toBeUndefined()
+    expect(pickVoice([v('Kyoko', 'ja_JP')])?.name).toBe('Kyoko')
   })
 })
 

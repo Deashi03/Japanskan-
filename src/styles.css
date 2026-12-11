@@ -315,7 +315,7 @@ textarea { resize: vertical; }
 .meter div { height: 100%; background: var(--accent); border-radius: 99px; min-width: 0; }
 .bars { display: flex; gap: 2px; height: 170px; align-items: stretch; }
 .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; outline: none; min-width: 0; }
-.bar-track { flex: 1; width: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border-bottom: 1px solid var(--line); padding-top: 22px; }
+.bar-track { position: relative; flex: 1; width: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border-bottom: 1px solid var(--line); padding-top: 22px; }
 .bar { width: min(70%, 28px); background: var(--accent); border-radius: 4px 4px 0 0; min-height: 0; transition: height 0.4s cubic-bezier(0.2, 0.9, 0.3, 1); }
 .bar.zero { height: 0 !important; }
 .bar-col:hover .bar, .bar-col:focus-visible .bar { background: var(--accent-deep); }
@@ -715,3 +715,12 @@ ruby.furi.sent rt { font-size: 0.56em; }
 @media (prefers-reduced-motion: reduce) {
   .intro-drawer, .intro-scrim, .intro-choice, .intro-tab svg { transition: none; }
 }
+
+/* Streak freeze */
+.freeze-count { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; padding-left: 8px; border-left: 1.5px solid color-mix(in srgb, currentColor 30%, transparent); color: #3d8fd6; font-weight: 700; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+.freeze-count svg { color: #3d8fd6; fill: none !important; animation: none !important; }
+.freeze-note { display: flex; align-items: center; gap: 10px; }
+.freeze-note svg { flex: none; color: #3d8fd6; }
+.freeze-earned { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: #3d8fd6; }
+#freeze-tile .with-icon svg { color: #3d8fd6; }
+.bar-frozen { position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%); color: #3d8fd6; display: grid; }
