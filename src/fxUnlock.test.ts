@@ -351,13 +351,16 @@ describe('rösten och ljudeffekterna', () => {
     expect(speech.cancels).toBe(1)
     const starts = latestTimes(ctx, from)
     expect(starts.length).toBeGreaterThan(0)
-    // Den första tonen börjar 0,15 s efter nu, inte direkt.
-    expect(Math.min(...starts) - ctx.currentTime).toBeCloseTo(0.15, 2)
-    // Animationerna som hör till ljudet förskjuts lika mycket.
-    expect(fxm.lagMs() - lagBefore).toBe(150)
-    // Efter en stund är allt som vanligt igen.
-    pass(600)
+    // Den första tonen börjar 0,06 s efter nu: rösten hinner tystna, men väntan märks inte.
+    expect(Math.min(...starts) - ctx.currentTime).toBeCloseTo(0.06, 2)
+    // Bilden väntar inte: animationerna förskjuts inte av att rösten tystades.
     expect(fxm.lagMs()).toBe(lagBefore)
+    // Strax efteråt spelas ljud direkt igen.
+    pass(100)
+    const from2 = ctx.times.length
+    speech.speaking = false
+    fxm.fx.tap()
+    expect(Math.min(...latestTimes(ctx, from2)) - ctx.currentTime).toBeCloseTo(0, 3)
     expect(fxm.audioStatus().cuts).toBeGreaterThan(0)
   })
 
@@ -371,16 +374,12 @@ describe('rösten och ljudeffekterna', () => {
     expect(Math.min(...latestTimes(ctx, from)) - ctx.currentTime).toBeCloseTo(0, 3)
   })
 
-  it('de första ljuden från en ny motor väntar en kort stund, så att utgången hinner starta', () => {
+  it('de första ljuden från en ny motor spelas direkt, utan väntan', () => {
     tap()
     const ctx = last()
     const from = ctx.times.length
     fxm.fx.tap()
-    expect(Math.min(...latestTimes(ctx, from)) - ctx.currentTime).toBeCloseTo(0.08, 2)
-    pass(500)
-    const from2 = ctx.times.length
-    fxm.fx.tap()
-    expect(Math.min(...latestTimes(ctx, from2)) - ctx.currentTime).toBeCloseTo(0, 3)
+    expect(Math.min(...latestTimes(ctx, from)) - ctx.currentTime).toBeCloseTo(0, 3)
   })
 
   it('en mening lämnas direkt till rösten, utan någon uppvärmning framför', () => {
@@ -390,46 +389,29 @@ describe('rösten och ljudeffekterna', () => {
     speech.finish()
   })
 
-  it('under ett pass hålls rösten varm i bakgrunden, och uppvärmningen stör varken meningar eller effekter', () => {
+  it('rösten väcks aldrig med tysta meningar under ett pass (de sänker allt annat ljud på iPhone)', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
     try {
-      tap() // en tryckning har låst upp talet
+      tap()
       fxm.audioSessionStart()
       speech.said = []
-      // Rösten har varit tyst en stund: en tyst mening sägs i bakgrunden.
-      pass(2000)
-      vi.advanceTimersByTime(400)
-      expect(speech.said).toEqual([{ text: ' ', volume: 0 }])
-      // Den tysta meningen pågår (telefonen säger att den läser). En effekt nu tystar inget och
-      // förskjuts inte …
-      speech.speaking = true
-      const ctx = last()
-      const from = ctx.times.length
-      pass(10)
-      fxm.fx.tap()
-      expect(speech.cancels).toBe(0)
-      expect(Math.min(...ctx.times.slice(from)) - ctx.currentTime).toBeCloseTo(0, 3)
-      // … och en riktig mening avbryter den inte, utan lämnas direkt till rösten (som läser den efter).
-      pass(200)
-      speech.said = []
-      fxm.speak('ねこ')
-      expect(speech.cancels).toBe(0)
-      expect(speech.said).toEqual([{ text: 'ねこ', volume: 1 }])
-      speech.finish()
-      // Strax efter en mening behövs ingen uppvärmning.
-      speech.said = []
-      pass(500)
-      vi.advanceTimersByTime(1200)
-      expect(speech.said).toEqual([])
-      // Efter passet slutar uppvärmningen.
-      fxm.audioSessionEnd()
       pass(5000)
-      vi.advanceTimersByTime(2000)
+      vi.advanceTimersByTime(5000)
       expect(speech.said).toEqual([])
     } finally {
       fxm.audioSessionEnd()
       vi.useRealTimers()
     }
+  })
+
+  it('en mening direkt efter en ljudeffekt lämnas till rösten utan väntan', () => {
+    tap()
+    pass(1000)
+    fxm.fx.tap()
+    speech.said = []
+    fxm.speak('ねこ')
+    expect(speech.said).toEqual([{ text: 'ねこ', volume: 1 }])
+    speech.finish()
   })
 
   it('röstens startfördröjning mäts och visas i diagnosen', () => {
@@ -442,17 +424,5 @@ describe('rösten och ljudeffekterna', () => {
     const s = fxm.audioStatus()
     expect(s.startLastMs).toBe(320)
     expect(fxm.audioReport()).toMatch(/Röstens start \(median av \d+\)/)
-  })
-
-  it('rösten startar inte i samma ögonblick som en effekt, utan strax efter', async () => {
-    tap()
-    pass(1000)
-    fxm.fx.tap()
-    speech.said = []
-    fxm.speak('ねこ')
-    expect(speech.said.filter((s) => s.volume > 0)).toEqual([])
-    await new Promise((r) => setTimeout(r, 200))
-    expect(speech.said.filter((s) => s.volume > 0)).toEqual([{ text: 'ねこ', volume: 1 }])
-    speech.finish()
   })
 })

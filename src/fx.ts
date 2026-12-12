@@ -33,7 +33,7 @@ let resumeAskedAt = 0
 let clockSample: { ctx: number; real: number } | null = null
 
 /** Felsökning: räknare och en logg över de senaste händelserna. */
-const diag = { engines: 0, spoken: 0, started: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '', cuts: 0, warmups: 0, warmSpeech: 0 }
+const diag = { engines: 0, spoken: 0, started: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '', cuts: 0 }
 /** Röstens startfördröjning för de senaste meningarna: [till rösten, från appens begäran] i ms. */
 const startDelays: [number, number][] = []
 function noteStart(voiceMs: number, totalMs: number) {
@@ -47,30 +47,12 @@ const median = (xs: number[]) => {
   return s[Math.floor(s.length / 2)]
 }
 
-// Förskjutning för ljud som spelas just nu. Två lägen behöver en kort marginal innan en
-// ljudeffekt får börja:
-//  – rösten har just tystats för att ge plats åt effekten: utan en kort tystnad emellan blir
-//    övergången ful (rösten klipps och effekten slår i samtidigt);
-//  – en ny ljudmotor har just startats: utgången på telefonen behöver en stund på sig, annars
-//    klipps början av det första ljudet eller kommer det för sent.
-// Animationerna som hör till ljudet förskjuts lika mycket (lagMs), så att de följs åt.
-let shiftSec = 0
-let shiftUntil = 0
-let shiftTimer: ReturnType<typeof setTimeout> | undefined
-function currentShift(): number {
-  return typeof performance !== 'undefined' && performance.now() < shiftUntil ? shiftSec : 0
-}
-function setShift(sec: number, holdMs: number) {
-  shiftSec = Math.max(currentShift(), sec)
-  shiftUntil = performance.now() + holdMs
-  syncLag()
-  clearTimeout(shiftTimer)
-  shiftTimer = setTimeout(syncLag, holdMs + 20)
-}
-/** Tystnaden mellan en avbruten röst och ljudeffekten. */
-const CUT_GAP = 0.15
-/** När en ljudeffekt senast började spelas (performance.now()). */
-let lastEffectAt = -Infinity
+// Ljudeffekter spelas direkt, utan väntan. Ett enda undantag: har rösten just tystats för att ge
+// plats åt en effekt börjar effekten en kort stund senare, så att rösten hinner tystna. Bilden
+// väntar inte på det.
+const CUT_GAP_MS = 60
+/** Effekter får börja tidigast då (performance.now()). */
+let effectsFrom = 0
 const audioLog: string[] = []
 const logStart = typeof performance !== 'undefined' ? performance.now() : 0
 function log(text: string) {
@@ -207,62 +189,12 @@ function stopKeepAlive() {
   keepAlive = null
 }
 
-/** Ett pass börjar. Förr väcktes ljudet här och stängdes efter passet; nu hålls motorn vaken
- *  så länge appen syns, så det finns inget att göra. Funktionerna finns kvar för passets skull. */
-export function audioSessionStart() {
-  startSpeechWarmth()
-}
-
-/** Ett pass är slut. Motorn får stå kvar; den stängs först när appen göms. */
-export function audioSessionEnd(_afterMs = 0) {
-  stopSpeechWarmth()
-}
-
-// Rösten på iPhone somnar efter ett par sekunders tystnad. Nästa mening får då en startsträcka
-// och början klipps. Under ett pass hålls rösten därför varm: när den har varit tyst en stund
-// sägs en tyst, tom mening i bakgrunden. Då är den redan vaken när en fråga ska läsas upp, och
-// meningen börjar direkt och hel.
-const WARM_AFTER_MS = 1500
-let warmTimer: ReturnType<typeof setInterval> | undefined
-let warming = false
-let lastWarmAt = -Infinity
-function keepSpeechWarm() {
-  if (!canSpeak || !speechPrimed || warming || override) return
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-  if (liveUtterance !== null || speechBusy()) return
-  const nowMs = performance.now()
-  if (nowMs - Math.max(lastSpeechAt, lastWarmAt) < WARM_AFTER_MS) return
-  const u = new SpeechSynthesisUtterance(' ')
-  u.volume = 0
-  u.lang = 'ja-JP'
-  u.rate = 2
-  const v = currentVoice()
-  if (v) u.voice = v
-  warming = true
-  lastWarmAt = nowMs
-  diag.warmSpeech++
-  const done = () => {
-    warming = false
-    lastWarmAt = performance.now()
-  }
-  u.onend = done
-  u.onerror = done
-  // Ger rösten aldrig besked om den tysta meningen räknas den som klar efter en sekund.
-  setTimeout(() => warming && done(), 1000)
-  try {
-    speechSynthesis.speak(u)
-  } catch {
-    done()
-  }
-}
-function startSpeechWarmth() {
-  if (warmTimer || !canSpeak) return
-  warmTimer = setInterval(keepSpeechWarm, 400)
-}
-function stopSpeechWarmth() {
-  clearInterval(warmTimer)
-  warmTimer = undefined
-}
+/** Ett pass börjar och slutar. Motorn hålls vaken så länge appen syns, så här finns inget att
+ *  göra. Rösten väcks inte heller i förväg: på iPhone sänker varje uppläsning – även en tyst –
+ *  allt annat ljud medan den pågår och ungefär en sekund efteråt (WebKit-fel 278598), och en
+ *  riktig mening får vänta bakom den. */
+export function audioSessionStart() {}
+export function audioSessionEnd(_afterMs = 0) {}
 
 /** Ljud som är startade eller står på tur. Stängs eller avbryts motorn stoppas de, så att de
  *  inte kommer i en klump senare. */
@@ -349,9 +281,6 @@ function unlock(real: boolean) {
         log(`startad i en tryckning (${ctx.state})`)
         engineStartedAt = performance.now()
         latencyFixedForEngine = false
-        // De första ljuden från en ny motor väntar en kort stund, så att utgången hinner starta.
-        setShift(0.08, 350)
-        diag.warmups++
       }
       gestureStarted = true
     }
@@ -445,7 +374,7 @@ export function audioReport(): string {
     `${s.sampleRate} Hz · ${s.latencyMs} ms · ljudläge: ${s.session} · motorer byggda: ${s.engines}`,
     `Röst: ${s.voice} (${s.voices} japanska) · tal: ${s.speechState} · upplåst: ${s.primed ? 'ja' : 'nej'}`,
     `Uppläsningar: ${s.spoken} begärda, ${s.started} startade, ${s.ended} klara, ${s.guarded} utan besked, ${s.speechErrors} fel${s.lastSpeechError ? ` (${s.lastSpeechError})` : ''}`,
-    `Röst tystad för effekt: ${s.cuts} · uppvärmningar: motor ${s.warmups}, röst ${s.warmSpeech} · fördröjning för animationer: ${s.lagMs} ms`,
+    `Röst tystad för effekt: ${s.cuts} · fördröjning för animationer: ${s.lagMs} ms`,
     `Röstens start (median av ${s.startCount}): ${s.startVoiceMs} ms från att meningen lämnades, ${s.startTotalMs} ms från appens begäran · senaste ${s.startLastMs} ms`,
     `Logg:`,
     ...s.log.map((l) => '  ' + l),
@@ -458,7 +387,7 @@ export function audioReport(): string {
 export function lagMs(): number {
   const settings = getSnap().settings
   if (!settings.sound) return 0
-  return Math.round(Math.min(500, Math.max(0, outputLatencyMs() + (settings.audioLag || 0) + currentShift() * 1000)))
+  return Math.round(Math.min(500, Math.max(0, outputLatencyMs() + (settings.audioLag || 0))))
 }
 
 // Utgångens fördröjning, som telefonen rapporterar den. Den kan vara 0 en stund efter start och
@@ -523,24 +452,25 @@ function audio(): Engine | null {
     askResume(engine.ctx)
   }
   quiet()
-  lastEffectAt = performance.now()
   return engine
 }
 
-/** En ljudeffekt (eller animationen till den) ska börja. Läser rösten tystas den, och effekten
- *  väntar en kort stund. Annars spelas rösten och effekten över varandra, och övergången blir
- *  ful. Gäller bara när en effekt verkligen ska spelas. */
+/** En ljudeffekt ska börja. Läser rösten tystas den, och effekten börjar en kort stund senare.
+ *  Annars spelas rösten och effekten över varandra, och övergången blir ful. */
 export function quiet() {
   if (!canSpeak || override) return
-  if (liveUtterance === null && (warming || !speechBusy())) return
+  if (liveUtterance === null && !speechBusy()) return
   stopSpeaking()
   diag.cuts++
   log('rösten tystades för en ljudeffekt')
-  setShift(CUT_GAP, 450)
+  effectsFrom = performance.now() + CUT_GAP_MS
 }
 
-/** Starttiden för ett ljud, med förskjutningen ovan. */
-const at = (e: Engine, start: number) => e.ctx.currentTime + start + (override ? 0 : currentShift())
+/** Starttiden för ett ljud. */
+const at = (e: Engine, start: number) => {
+  const wait = override ? 0 : effectsFrom - performance.now()
+  return e.ctx.currentTime + start + (wait > 0 ? wait / 1000 : 0)
+}
 
 interface ToneOpts { type?: OscillatorType; gain?: number; slideTo?: number; attack?: number; wet?: number }
 
@@ -930,16 +860,11 @@ export function speak(text: string, onDone?: () => void, raw = false) {
 // Den uppläsning som pågår hålls kvar här. På iPhone kan en uppläsning som inget längre pekar
 // på städas bort mitt i, och då hörs den inte och meddelar aldrig att den är klar.
 let liveUtterance: SpeechSynthesisUtterance | null = null
-/** När rösten senast läste klart (performance.now()). */
-let lastSpeechAt = -Infinity
 
 /** Avbryter rösten om den läser. Att avbryta när inget läses gör inget nytta, och på nyare
  *  iPhone kan ett avbrott direkt före en ny uppläsning göra att den nya aldrig hörs. */
 function cancelSpeech(): boolean {
   if (!canSpeak || !speechBusy()) return false
-  // Bara uppvärmningen pågår: den är kort och tyst, och den riktiga meningen får vänta bakom den.
-  // Att avbryta den skulle ge en längre väntan (se nedan).
-  if (warming && liveUtterance === null) return false
   speechSynthesis.cancel()
   return true
 }
@@ -953,11 +878,7 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
   const run = ++speechRun
   const askedAt = performance.now()
   // Måste något avbrytas först får rösten en kort stund på sig innan nästa mening startas.
-  const settle = cancelSpeech() ? 120 : 0
-  // Började en ljudeffekt nyss väntar rösten tills effektens början är spelad: startar båda i
-  // samma ögonblick klipps början av meningen på iPhone.
-  const sinceEffect = performance.now() - lastEffectAt
-  const afterEffect = sinceEffect < 150 ? Math.ceil(150 - sinceEffect) : 0
+  const settle = cancelSpeech() ? 100 : 0
   const next = (i: number) => {
     if (run !== speechRun) return
     if (i >= queue.length) return onDone?.()
@@ -979,7 +900,6 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
         log(`talfel: ${error || 'okänt'}`)
       }
       if (liveUtterance === u) liveUtterance = null
-      lastSpeechAt = performance.now()
       if (i + 1 < queue.length) setTimeout(() => next(i + 1), gapMs)
       else next(i + 1)
     }
@@ -1003,12 +923,10 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
     } catch {
       /* finns inte överallt */
     }
-    // Rösten hålls varm i förväg under passet (se keepSpeechWarm). En uppvärmning här, direkt
-    // före meningen, gav en hel extra startsträcka och märktes som en sekunds tystnad.
     requestedAt = performance.now()
     speechSynthesis.speak(u)
   }
-  const wait = Math.max(delayMs + settle, afterEffect)
+  const wait = delayMs + settle
   if (wait > 0) setTimeout(() => next(0), wait)
   else next(0)
 }

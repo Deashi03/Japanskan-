@@ -86,11 +86,13 @@ göms. Talet låses upp med en tyst mening vid första tryckningen. Reglerna st�
 `src/fx.ts` och hålls på plats av `src/fxUnlock.test.ts`. De kommer från felsökningen av ljudet
 på iPhone 17 i systerappen Swechan, som delar ljudkoden.
 
-**Röst och ljudeffekter:** svarar du medan rösten läser tystas rösten, och effekten kommer efter
-en kort tystnad (0,15 s) i stället för ovanpå. Under ett pass hålls rösten varm i bakgrunden (en tyst mening när den
-varit tyst i 1,5 s), så att en mening börjar direkt och hel, och den startar aldrig i exakt samma
-ögonblick som en effekt. De första ljuden från en nystartad ljudmotor väntar en kort stund, och fördröjningen
-som animationerna följer mäts en gång och sparas, så att den inte hoppar.
+**Röst och ljudeffekter:** ljud spelas direkt, utan inlagda väntetider. Svarar du medan rösten
+läser tystas rösten, och effekten börjar 0,06 s senare i stället för ovanpå; bilden väntar inte.
+Rösten väcks aldrig med tysta meningar i förväg: på iPhone sänker varje uppläsning – även en tyst –
+allt annat ljud medan den pågår och ungefär en sekund efteråt
+([WebKit-fel 278598](https://bugs.webkit.org/show_bug.cgi?id=278598)), och en riktig mening får
+vänta bakom den. Fördröjningen som animationerna följer mäts en gång och sparas, så att den inte
+hoppar.
 
 **Ljuddiagnos:** under *Inställningar → Ljud → Ljuddiagnos* visas ljudets läge och en logg över de
 senaste händelserna, med knapparna Testton, Testa uppläsning, Bygg om ljudmotorn och Kopiera
