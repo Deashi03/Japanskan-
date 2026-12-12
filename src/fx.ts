@@ -33,7 +33,32 @@ let resumeAskedAt = 0
 let clockSample: { ctx: number; real: number } | null = null
 
 /** Felsökning: räknare och en logg över de senaste händelserna. */
-const diag = { engines: 0, spoken: 0, started: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '' }
+const diag = { engines: 0, spoken: 0, started: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '', cuts: 0, warmups: 0 }
+
+// Förskjutning för ljud som spelas just nu. Två lägen behöver en kort marginal innan en
+// ljudeffekt får börja:
+//  – rösten har just tystats för att ge plats åt effekten: utan en kort tystnad emellan blir
+//    övergången ful (rösten klipps och effekten slår i samtidigt);
+//  – en ny ljudmotor har just startats: utgången på telefonen behöver en stund på sig, annars
+//    klipps början av det första ljudet eller kommer det för sent.
+// Animationerna som hör till ljudet förskjuts lika mycket (lagMs), så att de följs åt.
+let shiftSec = 0
+let shiftUntil = 0
+let shiftTimer: ReturnType<typeof setTimeout> | undefined
+function currentShift(): number {
+  return typeof performance !== 'undefined' && performance.now() < shiftUntil ? shiftSec : 0
+}
+function setShift(sec: number, holdMs: number) {
+  shiftSec = Math.max(currentShift(), sec)
+  shiftUntil = performance.now() + holdMs
+  syncLag()
+  clearTimeout(shiftTimer)
+  shiftTimer = setTimeout(syncLag, holdMs + 20)
+}
+/** Tystnaden mellan en avbruten röst och ljudeffekten. */
+const CUT_GAP = 0.15
+/** När en ljudeffekt senast började spelas (performance.now()). */
+let lastEffectAt = -Infinity
 const audioLog: string[] = []
 const logStart = typeof performance !== 'undefined' ? performance.now() : 0
 function log(text: string) {
@@ -262,7 +287,14 @@ function unlock(real: boolean) {
       src.buffer = ctx.createBuffer(1, 1, 22050)
       src.connect(ctx.destination)
       src.start(0)
-      if (!gestureStarted) log(`startad i en tryckning (${ctx.state})`)
+      if (!gestureStarted) {
+        log(`startad i en tryckning (${ctx.state})`)
+        engineStartedAt = performance.now()
+        latencyFixedForEngine = false
+        // De första ljuden från en ny motor väntar en kort stund, så att utgången hinner starta.
+        setShift(0.08, 350)
+        diag.warmups++
+      }
       gestureStarted = true
     }
     startKeepAlive()
@@ -294,6 +326,15 @@ if (typeof window !== 'undefined') {
   })
 }
 
+// Eko och brus för de vanliga samplingsfrekvenserna räknas ut i förväg, när appen har en ledig
+// stund, så att den första tryckningen (som bygger motorn) inte får vänta på det.
+if (typeof window !== 'undefined') {
+  const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback
+  const prep = () => [48000, 44100].forEach((r) => sharedData(r))
+  if (ric) ric(prep, { timeout: 3000 })
+  else setTimeout(prep, 1500)
+}
+
 /** Bygger om ljudmotorn (knapp i ljuddiagnosen; anropas i en tryckning). */
 export function rebuildAudio() {
   dropEngine('ombyggd för hand')
@@ -320,12 +361,13 @@ export function audioStatus() {
     clockMoves: clockMoves(),
     keepAlive: !!keepAlive,
     sampleRate: ctx?.sampleRate ?? 0,
-    latencyMs: ctx ? Math.round(((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000) : 0,
+    latencyMs: Math.round(outputLatencyMs()),
     session: session?.type ?? 'saknas',
     voice: currentVoice()?.name ?? (listVoices().length ? '–' : 'systemets (tom röstlista)'),
     voices: listVoices().length,
     speechState: speech ? [speech.speaking && 'läser', speech.pending && 'på kö', speech.paused && 'pausad'].filter(Boolean).join(', ') || 'tyst' : 'saknas',
     primed: speechPrimed,
+    lagMs: lagMs(),
     ...diag,
     log: [...audioLog],
   }
@@ -341,6 +383,7 @@ export function audioReport(): string {
     `${s.sampleRate} Hz · ${s.latencyMs} ms · ljudläge: ${s.session} · motorer byggda: ${s.engines}`,
     `Röst: ${s.voice} (${s.voices} japanska) · tal: ${s.speechState} · upplåst: ${s.primed ? 'ja' : 'nej'}`,
     `Uppläsningar: ${s.spoken} begärda, ${s.started} startade, ${s.ended} klara, ${s.guarded} utan besked, ${s.speechErrors} fel${s.lastSpeechError ? ` (${s.lastSpeechError})` : ''}`,
+    `Röst tystad för effekt: ${s.cuts} · uppvärmningar: ${s.warmups} · fördröjning för animationer: ${s.lagMs} ms`,
     `Logg:`,
     ...s.log.map((l) => '  ' + l),
   ].join('\n')
@@ -352,9 +395,42 @@ export function audioReport(): string {
 export function lagMs(): number {
   const settings = getSnap().settings
   if (!settings.sound) return 0
+  return Math.round(Math.min(500, Math.max(0, outputLatencyMs() + (settings.audioLag || 0) + currentShift() * 1000)))
+}
+
+// Utgångens fördröjning, som telefonen rapporterar den. Den kan vara 0 en stund efter start och
+// sedan hoppa till sitt rätta värde, och då förskjuts animationerna mot ljudet. Därför sparas
+// det värde som uppmättes när motorn varit igång en stund, och det används i fortsättningen –
+// även för nästa motor (motorn byggs om varje gång appen har varit gömd).
+const LATENCY_KEY = 'audioLatency'
+let latencyFixed: number | null = (() => {
+  try {
+    const v = Number(localStorage.getItem(LATENCY_KEY))
+    return Number.isFinite(v) && v > 0 ? v : null
+  } catch {
+    return null
+  }
+})()
+let engineStartedAt = 0
+let latencyFixedForEngine = false
+function measuredLatencyMs(): number {
   const ctx = engine?.ctx as (AudioContext & { outputLatency?: number }) | undefined
-  const measured = ctx ? ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000 : 0
-  return Math.round(Math.min(400, Math.max(0, measured + (settings.audioLag || 0))))
+  return ctx ? ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000 : 0
+}
+function outputLatencyMs(): number {
+  if (!latencyFixedForEngine && engine && engine.ctx.state === 'running' && performance.now() - engineStartedAt > 1000) {
+    const m = Math.round(measuredLatencyMs())
+    latencyFixedForEngine = true
+    if (m > 0 && m !== latencyFixed) {
+      latencyFixed = m
+      try {
+        localStorage.setItem(LATENCY_KEY, String(m))
+      } catch {
+        /* används då bara tills appen stängs */
+      }
+    }
+  }
+  return latencyFixed ?? measuredLatencyMs()
 }
 
 /** Lägger fördröjningen i en CSS-variabel som stilmallen använder för sina animationer. */
@@ -383,15 +459,32 @@ function audio(): Engine | null {
     if (!gestureStarted || needsRebuild) return null
     askResume(engine.ctx)
   }
+  quiet()
+  lastEffectAt = performance.now()
   return engine
 }
+
+/** En ljudeffekt (eller animationen till den) ska börja. Läser rösten tystas den, och effekten
+ *  väntar en kort stund. Annars spelas rösten och effekten över varandra, och övergången blir
+ *  ful. Gäller bara när en effekt verkligen ska spelas. */
+export function quiet() {
+  if (!canSpeak || override) return
+  if (liveUtterance === null && !speechBusy()) return
+  stopSpeaking()
+  diag.cuts++
+  log('rösten tystades för en ljudeffekt')
+  setShift(CUT_GAP, 450)
+}
+
+/** Starttiden för ett ljud, med förskjutningen ovan. */
+const at = (e: Engine, start: number) => e.ctx.currentTime + start + (override ? 0 : currentShift())
 
 interface ToneOpts { type?: OscillatorType; gain?: number; slideTo?: number; attack?: number; wet?: number }
 
 function tone(freq: number, start: number, dur: number, opts: ToneOpts = {}) {
   const e = audio()
   if (!e) return
-  const t = e.ctx.currentTime + start
+  const t = at(e, start)
   const osc = e.ctx.createOscillator()
   const g = e.ctx.createGain()
   osc.type = opts.type ?? 'sine'
@@ -416,7 +509,7 @@ function tone(freq: number, start: number, dur: number, opts: ToneOpts = {}) {
 function noise(start: number, dur: number, opts: { from: number; to?: number; q?: number; gain?: number; type?: BiquadFilterType; attack?: number }) {
   const e = audio()
   if (!e) return
-  const t = e.ctx.currentTime + start
+  const t = at(e, start)
   const src = e.ctx.createBufferSource()
   src.buffer = e.noise
   const f = e.ctx.createBiquadFilter()
@@ -495,7 +588,7 @@ function harp(freq: number, start: number, gain = 0.2) {
   src.connect(g)
   g.connect(e.out)
   g.connect(send).connect(e.wet)
-  src.start(e.ctx.currentTime + start)
+  src.start(at(e, start))
   track(src)
 }
 
@@ -774,6 +867,8 @@ export function speak(text: string, onDone?: () => void, raw = false) {
 // Den uppläsning som pågår hålls kvar här. På iPhone kan en uppläsning som inget längre pekar
 // på städas bort mitt i, och då hörs den inte och meddelar aldrig att den är klar.
 let liveUtterance: SpeechSynthesisUtterance | null = null
+/** När rösten senast läste klart (performance.now()). */
+let lastSpeechAt = -Infinity
 
 /** Avbryter rösten om den läser. Att avbryta när inget läses gör inget nytta, och på nyare
  *  iPhone kan ett avbrott direkt före en ny uppläsning göra att den nya aldrig hörs. */
@@ -792,6 +887,10 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
   const run = ++speechRun
   // Måste något avbrytas först får rösten en kort stund på sig innan nästa mening startas.
   const settle = cancelSpeech() ? 120 : 0
+  // Började en ljudeffekt nyss väntar rösten tills effektens början är spelad: startar båda i
+  // samma ögonblick klipps början av meningen på iPhone.
+  const sinceEffect = performance.now() - lastEffectAt
+  const afterEffect = sinceEffect < 220 ? Math.ceil(220 - sinceEffect) : 0
   const next = (i: number) => {
     if (run !== speechRun) return
     if (i >= queue.length) return onDone?.()
@@ -813,6 +912,7 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
         log(`talfel: ${error || 'okänt'}`)
       }
       if (liveUtterance === u) liveUtterance = null
+      lastSpeechAt = performance.now()
       if (i + 1 < queue.length) setTimeout(() => next(i + 1), gapMs)
       else next(i + 1)
     }
@@ -824,14 +924,25 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
     const guard = setTimeout(() => after('guard'), 1500 + [...queue[i]].length * 260)
     diag.spoken++
     try {
-      // Rösten kan ha fastnat i pausat läge efter att appen legat i bakgrunden.
-      speechSynthesis.resume()
+      // Rösten kan ha fastnat i pausat läge efter att appen legat i bakgrunden. resume() anropas
+      // bara då: på en röst som inte är pausad kan det störa starten av nästa mening.
+      if (speechSynthesis.paused) speechSynthesis.resume()
     } catch {
       /* finns inte överallt */
     }
+    // Har rösten varit tyst en stund sover dess ljudväg, och då klipps början av meningen – ofta
+    // hela första ordet. En tyst, tom mening först väcker den, så att den riktiga börjar hel.
+    if (i === 0 && performance.now() - lastSpeechAt > 2000) {
+      const warm = new SpeechSynthesisUtterance(' ')
+      warm.volume = 0
+      warm.lang = 'ja-JP'
+      warm.rate = 2
+      speechSynthesis.speak(warm)
+    }
     speechSynthesis.speak(u)
   }
-  if (delayMs + settle > 0) setTimeout(() => next(0), delayMs + settle)
+  const wait = Math.max(delayMs + settle, afterEffect)
+  if (wait > 0) setTimeout(() => next(0), wait)
   else next(0)
 }
 
@@ -980,6 +1091,7 @@ const GOOD = ['#3fbf7c', '#8fe3b6', '#ffd60a', '#ffffff']
 /** Liten gnistkaskad från ett element – används när ett svar är rätt. */
 export function burst(el: Element | null | undefined, count = 14) {
   if (!el) return
+  quiet()
   const lag = lagMs()
   if (lag > 0) return void setTimeout(() => burstNow(el, count), lag)
   burstNow(el, count)
