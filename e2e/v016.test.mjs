@@ -128,3 +128,58 @@ test('inställningarna väljer en naturlig japansk röst, låter en byta och vis
   assert.match(await page.$eval('#voice-setting', (e) => e.innerText), /Används nu: Flo/)
   assert.deepEqual(errors, [])
 })
+
+test('rösten avbryts bara när den faktiskt läser, och nästa uppläsning väntar då en kort stund', async () => {
+  const words = (await import('./helpers.mjs')).read('exempel-ordlista.json').words
+  const { page, ctx, errors } = await newPage(browser, server.url, { time: DEC20 })
+  // En röst som håller reda på om den läser, som på en riktig telefon.
+  await ctx.addInitScript(() => {
+    let busy = false
+    window.__cancels = 0
+    Object.defineProperty(window.speechSynthesis, 'speaking', { get: () => busy, configurable: true })
+    window.speechSynthesis.speak = (u) => {
+      window.__spoken.push(u.text)
+      busy = true
+      setTimeout(() => { busy = false; u.onend && u.onend() }, 2000)
+    }
+    window.speechSynthesis.cancel = () => { window.__cancels++; busy = false }
+  })
+  await page.reload()
+  await page.waitForSelector('.home')
+  await importFile(page, 'exempel-ordlista.json')
+  await page.click('.nav-item:nth-of-type(2)')
+  await page.fill('.search', words[0].word)
+  await page.waitForTimeout(300)
+  await page.click('.wordrow')
+  await page.waitForSelector('.modal .wc-speak .speak')
+  const state = () => page.evaluate(() => ({ spoken: window.__spoken.length, cancels: window.__cancels }))
+
+  // Första uppläsningen: inget att avbryta, och den startar direkt.
+  await page.click('.modal .wc-speak .speak')
+  assert.deepEqual(await state(), { spoken: 1, cancels: 0 })
+
+  // En ny uppläsning medan den första pågår: den första avbryts, och den nya väntar en kort
+  // stund (på iPhone tappas annars en uppläsning som startas direkt efter ett avbrott).
+  await page.click('.modal .wc-example .speak')
+  assert.deepEqual(await state(), { spoken: 1, cancels: 1 })
+  await page.clock.runFor(60)
+  assert.equal((await state()).spoken, 1)
+  await page.clock.runFor(100)
+  assert.deepEqual(await state(), { spoken: 2, cancels: 1 })
+
+  // När rösten läst klart avbryts ingenting vid nästa tryck.
+  await page.clock.runFor(2500)
+  await page.click('.modal .wc-speak .speak')
+  assert.deepEqual(await state(), { spoken: 3, cancels: 1 })
+
+  // Inställningarna räknar uppläsningarna, till hjälp vid felsökning.
+  await page.clock.runFor(2500)
+  await page.keyboard.press('Escape')
+  if (await page.$('.modal')) await page.click('.modal-head button')
+  await page.click('.nav-item:nth-of-type(4)')
+  await page.click('#sound-test')
+  await page.clock.runFor(1200)
+  await page.waitForSelector('#sound-status')
+  assert.match(await page.$eval('#sound-status', (e) => e.innerText), /uppläsningar: 3 startade, 3 klara, 0 utan besked, 0 fel/)
+  assert.deepEqual(errors, [])
+})

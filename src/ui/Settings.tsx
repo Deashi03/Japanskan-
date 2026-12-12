@@ -36,7 +36,7 @@ function SoundCheck() {
       </div>
       {status && (
         <p className="muted small" id="sound-status">
-          Ljudmotor: {status.state} · {status.sampleRate} Hz · {status.latencyMs} ms fördröjning · ljudläge: {status.session} · röst: {status.voice} ({status.voices} japanska röster)
+          Ljudmotor: {status.state} · {status.sampleRate} Hz · {status.latencyMs} ms fördröjning · ljudläge: {status.session} · röst: {status.voice} ({status.voices} japanska röster) · uppläsningar: {status.spoken} startade, {status.ended} klara, {status.guarded} utan besked, {status.speechErrors} fel{status.lastSpeechError ? ` (${status.lastSpeechError})` : ''} · ljudavbrott: {status.interruptions}, återstartade: {status.resumes}
         </p>
       )}
     </>
