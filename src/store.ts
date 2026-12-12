@@ -116,7 +116,7 @@ function commit(rows: Row[]) {
 // direkt). Loggarna läses in i bakgrunden, en bit i taget, och summeringen räknas om från dem.
 
 const DAY_CACHE = 'dayCache'
-const LOG_PAGE = 2000
+const LOG_PAGE = 500
 let logsLoaded = false
 let pendingLogs: Row[] = []
 let logsDone: () => void = () => {}
@@ -189,8 +189,13 @@ async function loadLogs() {
       }
       last = rows[rows.length - 1].id
       if (rows.length < LOG_PAGE) break
-      // Släpp fram appen mellan bitarna.
-      await new Promise((r) => setTimeout(r, 0))
+      // Släpp fram appen mellan bitarna, helst när den har en ledig stund: inläsningen pågår ofta
+      // medan man startar ett pass, och får då inte ta tid från frågorna eller ljudet.
+      await new Promise<void>((r) => {
+        const ric = (globalThis as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback
+        if (ric) ric(() => r(), { timeout: 200 })
+        else setTimeout(r, 4)
+      })
     }
   } catch {
     /* går inläsningen inte att göra klart används det som hann läsas */

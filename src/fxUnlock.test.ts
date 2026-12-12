@@ -39,8 +39,11 @@ class FakeCtx extends EventTarget {
   createBufferSource() {
     return { buffer: null, loop: false, connect: (x: unknown) => x, disconnect() {}, stop() {}, addEventListener() {}, start: () => void this.starts++ }
   }
-  private param() {
-    return { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} }
+  /** Tider (i motorns klocka) då ljud har schemalagts att börja. */
+  times: number[] = []
+  private param(record = false) {
+    const ctx = this
+    return { value: 0, setValueAtTime(_v: number, t: number) { if (record) ctx.times.push(t) }, exponentialRampToValueAtTime() {} }
   }
   private node(extra: object = {}) {
     return { connect: (x: unknown) => x, disconnect() {}, addEventListener() {}, start: () => void this.starts++, stop() {}, ...extra }
@@ -55,7 +58,7 @@ class FakeCtx extends EventTarget {
     return this.node({ buffer: null })
   }
   createOscillator() {
-    return this.node({ type: 'sine', frequency: this.param(), detune: this.param() })
+    return this.node({ type: 'sine', frequency: this.param(true), detune: this.param() })
   }
   createBiquadFilter() {
     return this.node({ type: 'lowpass', frequency: this.param(), Q: this.param() })
@@ -63,6 +66,48 @@ class FakeCtx extends EventTarget {
 }
 
 let now = 1000
+
+/** En låtsad talsyntes som håller reda på om den läser. */
+const speech = {
+  speaking: false,
+  pending: false,
+  paused: false,
+  cancels: 0,
+  said: [] as { text: string; volume: number }[],
+  last: null as null | { onend?: () => void },
+  speak(u: { text: string; volume?: number; onend?: () => void }) {
+    this.said.push({ text: u.text, volume: u.volume ?? 1 })
+    if ((u.volume ?? 1) > 0) {
+      this.speaking = true
+      this.last = u
+    }
+  },
+  /** Rösten läser klart den pågående meningen. */
+  finish() {
+    this.speaking = false
+    const u = this.last
+    this.last = null
+    u?.onend?.()
+  },
+  cancel() {
+    this.cancels++
+    this.speaking = false
+  },
+  resume() {},
+  getVoices: () => [],
+  addEventListener() {},
+}
+class Utterance {
+  text: string
+  volume = 1
+  lang = ''
+  rate = 1
+  voice = null
+  onend?: () => void
+  constructor(text: string) {
+    this.text = text
+  }
+}
 const win = new EventTarget() as EventTarget & Record<string, unknown>
 const doc = new EventTarget() as EventTarget & Record<string, unknown>
 let fxm: typeof import('./fx')
@@ -84,6 +129,8 @@ beforeAll(async () => {
   doc.documentElement = { style: { setProperty() {} } }
   vi.stubGlobal('window', win)
   vi.stubGlobal('document', doc)
+  vi.stubGlobal('speechSynthesis', speech)
+  vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
   vi.spyOn(performance, 'now').mockImplementation(() => now)
   fxm = await import('./fx')
 })
@@ -281,5 +328,89 @@ describe('ljud och diagnos', () => {
     expect(report).toMatch(/Motor: running · startad i tryckning: ja/)
     expect(report).toMatch(/ny motor nr \d+/)
     expect(report).toMatch(/startad i en tryckning/)
+  })
+})
+
+describe('rösten och ljudeffekterna', () => {
+  beforeEach(() => {
+    speech.speaking = false
+    speech.cancels = 0
+    speech.said = []
+    speech.last = null
+  })
+  const latestTimes = (ctx: FakeCtx, from: number) => ctx.times.slice(from)
+
+  it('en effekt medan rösten läser: rösten tystas, och effekten börjar efter en kort tystnad', () => {
+    tap()
+    const ctx = last()
+    pass(1000)
+    const lagBefore = fxm.lagMs()
+    speech.speaking = true
+    const from = ctx.times.length
+    fxm.fx.correct(1)
+    expect(speech.cancels).toBe(1)
+    const starts = latestTimes(ctx, from)
+    expect(starts.length).toBeGreaterThan(0)
+    // Den första tonen börjar 0,15 s efter nu, inte direkt.
+    expect(Math.min(...starts) - ctx.currentTime).toBeCloseTo(0.15, 2)
+    // Animationerna som hör till ljudet förskjuts lika mycket.
+    expect(fxm.lagMs() - lagBefore).toBe(150)
+    // Efter en stund är allt som vanligt igen.
+    pass(600)
+    expect(fxm.lagMs()).toBe(lagBefore)
+    expect(fxm.audioStatus().cuts).toBeGreaterThan(0)
+  })
+
+  it('en effekt när rösten är tyst spelas direkt, utan att något avbryts', () => {
+    tap()
+    const ctx = last()
+    pass(1000)
+    const from = ctx.times.length
+    fxm.fx.correct(1)
+    expect(speech.cancels).toBe(0)
+    expect(Math.min(...latestTimes(ctx, from)) - ctx.currentTime).toBeCloseTo(0, 3)
+  })
+
+  it('de första ljuden från en ny motor väntar en kort stund, så att utgången hinner starta', () => {
+    tap()
+    const ctx = last()
+    const from = ctx.times.length
+    fxm.fx.tap()
+    expect(Math.min(...latestTimes(ctx, from)) - ctx.currentTime).toBeCloseTo(0.08, 2)
+    pass(500)
+    const from2 = ctx.times.length
+    fxm.fx.tap()
+    expect(Math.min(...latestTimes(ctx, from2)) - ctx.currentTime).toBeCloseTo(0, 3)
+  })
+
+  it('efter en stunds tystnad väcks rösten med en tyst mening först, så att första ordet inte klipps', async () => {
+    pass(5000)
+    fxm.speak('こんにちは')
+    expect(speech.said).toEqual([{ text: ' ', volume: 0 }, { text: 'こんにちは', volume: 1 }])
+    speech.finish()
+    // Strax efteråt behövs ingen uppvärmning.
+    pass(500)
+    speech.said = []
+    fxm.speak('さようなら')
+    expect(speech.said).toEqual([{ text: 'さようなら', volume: 1 }])
+    speech.finish()
+    // Efter några sekunders tystnad igen: uppvärmning igen.
+    pass(3000)
+    speech.said = []
+    fxm.speak('ありがとう')
+    expect(speech.said.map((s) => s.volume)).toEqual([0, 1])
+    speech.finish()
+  })
+
+  it('rösten startar inte i samma ögonblick som en effekt, utan strax efter', async () => {
+    tap()
+    pass(1000)
+    fxm.fx.tap()
+    speech.said = []
+    fxm.speak('ねこ')
+    expect(speech.said.filter((s) => s.volume > 0)).toEqual([])
+    await new Promise((r) => setTimeout(r, 260))
+    expect(speech.said.filter((s) => s.volume > 0)).toEqual([{ text: 'ねこ', volume: 1 }])
+    speech.finish()
   })
 })
