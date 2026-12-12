@@ -93,9 +93,10 @@ test('inställningarna väljer en naturlig japansk röst, låter en byta och vis
     window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
     window.__voices = []
     window.speechSynthesis.speak = (u) => {
+      if (u.volume === 0) return
       window.__spoken.push(u.text)
       window.__voices.push(u.voice ? u.voice.name : null)
-      setTimeout(() => u.onend && u.onend(), 50)
+      setTimeout(() => { u.onstart && u.onstart(); u.onend && u.onend() }, 50)
     }
   })
   await page.reload()
@@ -107,14 +108,31 @@ test('inställningarna väljer en naturlig japansk röst, låter en byta och vis
   const options = await page.$$eval('#voice-setting option', (os) => os.map((o) => o.textContent))
   assert.deepEqual(options, ['Automatiskt (bästa röst)', 'Kyoko', 'Eddy', 'Flo'])
 
-  // Testa ljudet: en mening läses med den valda rösten, och ljudmotorns läge skrivs ut.
-  await page.click('#sound-test')
-  await page.clock.runFor(1200)
+  // Ljuddiagnosen: en mening läses med den valda rösten, och ljudets läge skrivs ut.
+  await page.click('#sound-diag-open')
+  await page.click('#speech-test')
+  await page.clock.runFor(600)
   await page.waitForSelector('#sound-status')
-  const status = await page.$eval('#sound-status', (e) => e.innerText)
-  assert.match(status, /Ljudmotor: (running|suspended)/)
-  assert.match(status, /röst: Kyoko \(3 japanska röster\)/)
+  const status = (await page.$eval('#sound-status', (e) => e.innerText)).replace(/\s+/g, ' ')
+  assert.match(status, /Ljudmotor running · startad i en tryckning · klockan rör sig/)
+  assert.match(status, /håll-vaken på/)
+  assert.match(status, /Röst Kyoko \(3 japanska röster\)/)
+  assert.match(status, /Uppläsningar 1 begärda, 1 startade, 1 klara, 0 utan besked, 0 fel/)
   assert.equal(await page.evaluate(() => window.__voices.at(-1)), 'Kyoko')
+  // Loggen visar att motorn byggdes och startades i en tryckning, och rapporten går att kopiera.
+  const logText = await page.$eval('#sound-log', (e) => e.textContent)
+  assert.match(logText, /ny motor nr 1/)
+  assert.match(logText, /startad i en tryckning/)
+  await page.click('#sound-copy')
+  await page.waitForFunction(() => document.querySelector('#sound-copy').textContent.includes('Kopierad'))
+  const report = await page.evaluate(() => navigator.clipboard.readText())
+  assert.match(report, /Japanskan ljudrapport/)
+  assert.match(report, /Motor: running · startad i tryckning: ja/)
+  // Testton spelar en effekt på samma motor, och "Bygg om" byter den.
+  await page.click('#sound-test')
+  await page.click('#sound-rebuild')
+  await page.clock.runFor(400)
+  assert.match((await page.$eval('#sound-status', (e) => e.innerText)).replace(/\s+/g, ' '), /2 motorer byggda/)
 
   // Byt röst själv: valet används och sparas på enheten.
   await page.selectOption('#voice-setting select', 'uri:Flo')
@@ -138,6 +156,7 @@ test('rösten avbryts bara när den faktiskt läser, och nästa uppläsning vän
     window.__cancels = 0
     Object.defineProperty(window.speechSynthesis, 'speaking', { get: () => busy, configurable: true })
     window.speechSynthesis.speak = (u) => {
+      if (u.volume === 0) return
       window.__spoken.push(u.text)
       busy = true
       setTimeout(() => { busy = false; u.onend && u.onend() }, 2000)
@@ -177,58 +196,33 @@ test('rösten avbryts bara när den faktiskt läser, och nästa uppläsning vän
   await page.keyboard.press('Escape')
   if (await page.$('.modal')) await page.click('.modal-head button')
   await page.click('.nav-item:nth-of-type(4)')
-  await page.click('#sound-test')
-  await page.clock.runFor(1200)
+  await page.click('#sound-diag-open')
   await page.waitForSelector('#sound-status')
-  assert.match(await page.$eval('#sound-status', (e) => e.innerText), /uppläsningar: 3 startade, 3 klara, 0 utan besked, 0 fel/)
+  assert.match((await page.$eval('#sound-status', (e) => e.innerText)).replace(/\s+/g, ' '), /Uppläsningar 3 begärda, 0 startade, 3 klara, 0 utan besked, 0 fel/)
   assert.deepEqual(errors, [])
 })
 
-test('när rösten och ljudeffekterna inte kan dela på ljudet får rösten läsa klart först', async () => {
-  const words = (await import('./helpers.mjs')).read('exempel-ordlista.json').words
-  const mock = () => {
-    let busy = false
-    Object.defineProperty(window.speechSynthesis, 'speaking', { get: () => busy, configurable: true })
+test('talet låses upp med en tyst mening vid första tryckningen, en enda gång', async () => {
+  const { page, ctx, errors } = await newPage(browser, server.url, { time: DEC20 })
+  await ctx.addInitScript(() => {
+    window.__primes = []
     window.speechSynthesis.speak = (u) => {
+      if (u.volume === 0) return void window.__primes.push({ text: u.text, lang: u.lang })
       window.__spoken.push(u.text)
-      busy = true
-      setTimeout(() => { busy = false; u.onend && u.onend() }, 3000)
+      setTimeout(() => u.onend && u.onend(), 50)
     }
-    window.speechSynthesis.cancel = () => { busy = false }
-  }
-  const run = async (conflict) => {
-    const { page, ctx, errors } = await newPage(browser, server.url, { time: DEC20 })
-    await ctx.addInitScript(mock)
-    // Appen har (eller har inte) sett att telefonen tystar det ena när det andra börjar.
-    if (conflict) await ctx.addInitScript(() => localStorage.setItem('audioConflict', '1'))
-    await page.reload()
-    await page.waitForSelector('.home')
-    await importFile(page, 'exempel-ordlista.json')
-    await page.click('.nav-item:nth-of-type(2)')
-    await page.fill('.search', words[0].word)
-    await page.waitForTimeout(300)
-    await page.click('.wordrow')
-    await page.waitForSelector('.modal .wc-speak .speak')
-    // Rösten börjar läsa (tre sekunder), och under tiden ska en ljudeffekt spelas.
-    await page.click('.modal .wc-speak .speak')
-    await page.keyboard.press('Escape')
-    if (await page.$('.modal')) await page.click('.modal-head button')
-    await page.click('.nav-item:nth-of-type(4)')
-    await page.click('#sound-test')
-    await page.clock.runFor(400)
-    await page.waitForSelector('#sound-status')
-    const status = await page.$eval('#sound-status', (e) => e.innerText)
-    assert.deepEqual(errors, [])
-    await page.close()
-    return status
-  }
-  // Utan krock spelas effekten som vanligt, även medan rösten läser.
-  const normal = await run(false)
-  assert.match(normal, /överhoppade effekter: 0/)
-  assert.match(normal, /turordning: av/)
-  // Med krock hoppas effekten över, så att rösten inte tystnar.
-  const taking = await run(true)
-  assert.match(taking, /turordning: på/)
-  const skipped = Number(taking.match(/överhoppade effekter: (\d+)/)[1])
-  assert.ok(skipped >= 1, `effekter hoppades över medan rösten läste: ${taking}`)
+  })
+  await page.reload()
+  await page.waitForSelector('.home')
+  // Före första tryckningen har ingenting sagts.
+  assert.deepEqual(await page.evaluate(() => window.__primes), [])
+  await page.click('.nav-item:nth-of-type(2)')
+  assert.deepEqual(await page.evaluate(() => window.__primes), [{ text: ' ', lang: 'ja-JP' }])
+  // Fler tryckningar låser inte upp igen.
+  await page.click('.nav-item:nth-of-type(3)')
+  await page.click('.nav-item:nth-of-type(4)')
+  assert.equal(await page.evaluate(() => window.__primes.length), 1)
+  await page.click('#sound-diag-open')
+  assert.match((await page.$eval('#sound-status', (e) => e.innerText)).replace(/\s+/g, ' '), /· upplåst/)
+  assert.deepEqual(errors, [])
 })

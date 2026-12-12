@@ -78,8 +78,18 @@ Kupongerna syns bredvid streaken på startsidan och i statistiken, och räknas f
 du har övat, så de blir lika på alla enheter.
 
 **Röst:** under *Inställningar → Ljud* väljs den japanska rösten. Appen väljer själv en naturlig
-röst framför de syntetiska som nyare iPhone ofta listar först, och du kan byta själv. *Testa
-ljudet* spelar en effekt och en mening och skriver ut ljudmotorns läge, till hjälp vid felsökning.
+röst framför de syntetiska som nyare iPhone ofta listar först, och du kan byta själv.
+
+**Ljud på iPhone:** ljudmotorn byggs och startas bara i en riktig tryckning (när fingret släpps),
+byts mot en ny om telefonen har avbrutit den eller om den står still, och stängs helt när appen
+göms. Talet låses upp med en tyst mening vid första tryckningen. Reglerna står överst i
+`src/fx.ts` och hålls på plats av `src/fxUnlock.test.ts`. De kommer från felsökningen av ljudet
+på iPhone 17 i systerappen Swechan, som delar ljudkoden.
+
+**Ljuddiagnos:** under *Inställningar → Ljud → Ljuddiagnos* visas ljudets läge och en logg över de
+senaste händelserna, med knapparna Testton, Testa uppläsning, Bygg om ljudmotorn och Kopiera
+rapport. Riktigt ljud på en iPhone går inte att pröva i testerna, så rapporten är sättet att se
+vad som är tyst och varför.
 
 **Bara repetera:** på startsidan finns ett andra pass utan nya ord. Det tar bara ord du redan har
 börjat med, på 5, 10, 15 eller 20 minuter eller obegränsat. Ett obegränsat pass räknar tiden
@@ -159,7 +169,7 @@ Testerna körs automatiskt för varje pull request och före varje publicering (
 | `src/srs.ts` | FSRS, färdigheter, omprov, övningsval |
 | `src/session.ts` | passets kö, övningar, rättning, förväxlingar |
 | `src/streak.ts` | ljudets nivå efter svitens längd (ren logik, testbar) |
-| `src/fx.ts` | ljudmotor, uppläsning, partiklar och fyrverkerier |
+| `src/fx.ts` | ljudmotor (med reglerna för iPhone), uppläsning, ljuddiagnos, partiklar och fyrverkerier |
 | `src/store.ts`, `src/syncCore.ts`, `src/sync.ts` | lagring (svarsloggarna läses in i bakgrunden efter start), synkkärna och Supabase-koppling |
 | `src/importer.ts` | import av ordlistor och tilläggsfiler, AI-instruktionen |
 | `src/ui/` | skärmarna |

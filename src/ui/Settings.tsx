@@ -1,43 +1,66 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { audioStatus, canSpeak, currentVoice, fx, getVoiceChoice, listVoices, onVoices, setVoiceChoice, speak } from '../fx'
+import { audioReport, audioStatus, canSpeak, currentVoice, fx, getVoiceChoice, listVoices, onVoices, rebuildAudio, setVoiceChoice, speak } from '../fx'
 import { actions, db, mergeRemote, useStore } from '../store'
 import { signIn, signOut, signUp, syncNow, useSync } from '../sync'
 import type { Row, Settings, ThemeMode } from '../types'
 import pkg from '../../package.json'
 
-/** Val av japansk röst och ett prov av ljudet, med ljudmotorns läge utskrivet så att ett fel
- *  går att beskriva ("läge: suspended", "ingen japansk röst" och så vidare). */
+/** Val av japansk röst och ljuddiagnos: ljudets läge, en logg över de senaste händelserna och
+ *  knappar för att prova. Ljud på iPhone går inte att pröva i en emulator, så det här är sättet
+ *  att se vad som är tyst och varför – och att skicka det som en rapport. */
 function SoundCheck() {
   // Listan med röster kommer ofta en stund efter start på iPhone; räknaren ritar om när den ändras.
   const [tick, setTick] = useState(0)
   useSyncExternalStore((l) => onVoices(() => { setTick((n) => n + 1); l() }), () => 0)
+  const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<ReturnType<typeof audioStatus> | null>(null)
+  const [copied, setCopied] = useState<'no' | 'yes' | 'failed'>('no')
   const voices = useMemo(() => listVoices(), [tick])
   const choice = getVoiceChoice()
   const active = currentVoice()
+  const refresh = (afterMs = 300) => setTimeout(() => setStatus(audioStatus()), afterMs)
+  const sample = 'こんにちは。今日はいい天気ですね。'
   return (
     <>
       {canSpeak && (
         <label className="setting" id="voice-setting">
-          <span>Japansk röst<small>{voices.length ? `Används nu: ${active?.name ?? '–'}` : 'Enheten har ingen japansk röst installerad.'}</small></span>
-          {voices.length > 0 && <select value={voices.some((v) => v.voiceURI === choice) ? choice : ''} onChange={(e) => { setVoiceChoice(e.target.value); setTimeout(() => speak('こんにちは。今日はいい天気ですね。', undefined, true), 50) }}>
+          <span>Japansk röst<small>{voices.length ? `Används nu: ${active?.name ?? '–'}` : 'Ingen röst i listan – telefonens egen japanska röst används.'}</small></span>
+          {voices.length > 0 && <select value={voices.some((v) => v.voiceURI === choice) ? choice : ''} onChange={(e) => { setVoiceChoice(e.target.value); setTimeout(() => speak(sample, undefined, true), 50) }}>
             <option value="">Automatiskt (bästa röst)</option>
             {voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name}</option>)}
           </select>}
         </label>
       )}
       <div className="setting">
-        <span>Testa ljudet<small>Spelar en ljudeffekt och läser en mening.</small></span>
-        <button type="button" className="btn small" id="sound-test" onClick={() => {
-          fx.correct(5)
-          setTimeout(() => speak('こんにちは。今日はいい天気ですね。', undefined, true), 900)
-          setTimeout(() => setStatus(audioStatus()), 300)
-        }}>Testa</button>
+        <span>Ljuddiagnos<small>Prova ljudet och se vad som händer om något är tyst.</small></span>
+        <button type="button" className="btn small" id="sound-diag-open" onClick={() => { setOpen(!open); setStatus(audioStatus()) }}>{open ? 'Dölj' : 'Visa'}</button>
       </div>
-      {status && (
-        <p className="muted small" id="sound-status">
-          Ljudmotor: {status.state} · {status.sampleRate} Hz · {status.latencyMs} ms fördröjning · ljudläge: {status.session} · röst: {status.voice} ({status.voices} japanska röster) · uppläsningar: {status.spoken} startade, {status.ended} klara, {status.guarded} utan besked, {status.speechErrors} fel{status.lastSpeechError ? ` (${status.lastSpeechError})` : ''} · ljudavbrott: {status.interruptions}, återstartade: {status.resumes}, överhoppade effekter: {status.skipped}, kastade: {status.flushed} · turordning: {status.conflict ? 'på' : 'av'}
-        </p>
+      {open && (
+        <div className="sound-diag" id="sound-diag">
+          <div className="row wrap">
+            <button type="button" className="btn small" id="sound-test" onClick={() => { fx.correct(5); refresh() }}>Testton</button>
+            <button type="button" className="btn small" id="speech-test" onClick={() => { speak(sample, () => setStatus(audioStatus()), true); refresh() }}>Testa uppläsning</button>
+            <button type="button" className="btn small" id="sound-rebuild" onClick={() => { rebuildAudio(); refresh() }}>Bygg om ljudmotorn</button>
+            <button type="button" className="btn small" id="sound-copy" onClick={() => {
+              const text = audioReport()
+              setStatus(audioStatus())
+              navigator.clipboard.writeText(text).then(() => setCopied('yes'), () => setCopied('failed'))
+            }}>{copied === 'yes' ? 'Kopierad ✓' : 'Kopiera rapport'}</button>
+          </div>
+          {copied === 'failed' && <p className="muted small">Det gick inte att kopiera. Markera texten nedan och kopiera den för hand.</p>}
+          {status && (
+            <>
+              <dl className="meta" id="sound-status">
+                <div><dt>System</dt><dd>{status.os} · {status.standalone ? 'från hemskärmen' : 'i webbläsaren'}</dd></div>
+                <div><dt>Ljudmotor</dt><dd>{status.state}{status.state !== 'ingen motor' && ` · ${status.gestureStarted ? 'startad i en tryckning' : 'inte startad i en tryckning'} · klockan ${status.clockMoves ? 'rör sig' : 'står still'} (${status.clock} s)`}</dd></div>
+                <div><dt>Utgång</dt><dd>{status.sampleRate} Hz · {status.latencyMs} ms · håll-vaken {status.keepAlive ? 'på' : 'av'} · ljudläge {status.session} · {status.engines} {status.engines === 1 ? 'motor byggd' : 'motorer byggda'}</dd></div>
+                <div><dt>Röst</dt><dd>{status.voice} ({status.voices} japanska röster) · {status.speechState} · {status.primed ? 'upplåst' : 'inte upplåst'}</dd></div>
+                <div><dt>Uppläsningar</dt><dd>{status.spoken} begärda, {status.started} startade, {status.ended} klara, {status.guarded} utan besked, {status.speechErrors} fel{status.lastSpeechError ? ` (${status.lastSpeechError})` : ''}</dd></div>
+              </dl>
+              <pre className="sound-log" id="sound-log">{status.log.length ? status.log.join('\n') : 'Loggen är tom.'}</pre>
+            </>
+          )}
+        </div>
       )}
     </>
   )

@@ -4,9 +4,64 @@ import { japaneseVoices, pickVoice } from './voice'
 import { milestoneLevel, streakTier } from './streak'
 
 // ---------------------------------------------------------------- Ljud
+//
+// Ljudmotorn på iPhone. Reglerna här kommer från felsökningen av ljudet på iPhone 17 (iOS 26),
+// gjord i systerappen Swechan, som delar den här koden:
+//
+//  1. En motor (AudioContext) byggs och startas bara i en riktig tryckning. iOS räknar en
+//     tryckning först när fingret släpps (pointerup, touchend, click) eller en tangent trycks –
+//     inte vid pointerdown. En motor som startas utanför en riktig tryckning kan säga "running"
+//     och ändå vara tyst.
+//  2. Varje ny motor startas en gång i en tryckning, även om den redan säger "running".
+//  3. En trasig motor lagas inte, den byts: när iOS har avbrutit den ("interrupted"), när den
+//     säger "running" men klockan står still, eller när en start aldrig blev klar.
+//  4. När appen göms stängs motorn helt (close, inte suspend) och en ny byggs vid nästa
+//     tryckning. En webbapp på hemskärmen kan annars bli tyst efter att ha legat i bakgrunden
+//     (WebKit-fel 291892).
+//  5. Ett ljud som inte kommer direkt efter en tryckning får aldrig bygga en motor.
+//  6. Ljudläget står kvar på "playback" (hörs även i ljudlöst läge) och växlas inte.
 
 interface Engine { ctx: AudioContext; out: AudioNode; wet: AudioNode; noise: AudioBuffer }
 let engine: Engine | null = null
+/** Den nuvarande motorn har startats i en riktig tryckning. */
+let gestureStarted = false
+/** Motorn är avbruten av telefonen och ska bytas vid nästa tryckning. */
+let needsRebuild = false
+/** När en start (resume) begärdes utan att ha blivit klar än; 0 = ingen väntar. */
+let resumeAskedAt = 0
+/** Motorns klocka vid förra tryckningen, för att upptäcka en motor som står still. */
+let clockSample: { ctx: number; real: number } | null = null
+
+/** Felsökning: räknare och en logg över de senaste händelserna. */
+const diag = { engines: 0, spoken: 0, started: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '' }
+const audioLog: string[] = []
+const logStart = typeof performance !== 'undefined' ? performance.now() : 0
+function log(text: string) {
+  const t = typeof performance !== 'undefined' ? ((performance.now() - logStart) / 1000).toFixed(1) : '0'
+  audioLog.push(`${t}s ${text}`)
+  if (audioLog.length > 40) audioLog.shift()
+}
+
+// Ekot och bruset räknas ut en gång per samplingsfrekvens och kopieras in i varje ny motor.
+// Motorn byggs om ofta (varje gång appen varit gömd), och annars tar den första tryckningen
+// efter bakgrunden onödigt lång tid.
+const shared = new Map<number, { impulse: Float32Array[]; noise: Float32Array }>()
+function sharedData(sampleRate: number) {
+  let s = shared.get(sampleRate)
+  if (!s) {
+    const len = Math.floor(sampleRate * 1.4)
+    const impulse = [0, 1].map(() => {
+      const d = new Float32Array(len)
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2)
+      return d
+    })
+    const noise = new Float32Array(sampleRate)
+    for (let i = 0; i < noise.length; i++) noise[i] = Math.random() * 2 - 1
+    s = { impulse, noise }
+    shared.set(sampleRate, s)
+  }
+  return s
+}
 
 /** Bygger ljudkedjan: allt går genom en kompressor (jämn nivå) och en liten del genom
  *  ett syntetiskt rumseko, vilket ger ljuden kropp i stället för torra pip. */
@@ -21,24 +76,6 @@ function build(existing?: AudioContext): Engine {
     } catch {
       ctx = new Ctor()
     }
-  // Avbryter telefonen ljudet under ett pass (läget blir "interrupted" eller "suspended")
-  // försöker appen starta det igen direkt, i stället för att vänta på nästa tryckning.
-  ctx.addEventListener?.('statechange', () => {
-    if ((ctx.state as string) === 'running') return void (selfSuspended = false)
-    // Det som stod på tur att spelas kastas, så att det inte kommer i en klump när ljudet
-    // startar igen.
-    flushLive()
-    if (selfSuspended) return
-    diag.interruptions++
-    if (talking()) {
-      // Telefonen stängde ljudeffekterna därför att rösten började läsa: de två delar inte på
-      // ljudutgången här. Det kommer appen ihåg, och låter i fortsättningen rösten läsa klart
-      // innan ljudeffekterna väcks.
-      setConflict(true)
-      return
-    }
-    if (sessionActive) setTimeout(wake, 150)
-  })
   const comp = ctx.createDynamicsCompressor()
   comp.threshold.value = -18
   comp.ratio.value = 4
@@ -48,31 +85,66 @@ function build(existing?: AudioContext): Engine {
   master.gain.value = 0.9
   master.connect(comp).connect(ctx.destination)
 
-  const len = Math.floor(ctx.sampleRate * 1.4)
-  const impulse = ctx.createBuffer(2, len, ctx.sampleRate)
-  for (let ch = 0; ch < 2; ch++) {
-    const d = impulse.getChannelData(ch)
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2)
-  }
+  const data = sharedData(ctx.sampleRate)
+  const impulse = ctx.createBuffer(2, data.impulse[0].length, ctx.sampleRate)
+  impulse.getChannelData(0).set(data.impulse[0])
+  impulse.getChannelData(1).set(data.impulse[1])
   const reverb = ctx.createConvolver()
   reverb.buffer = impulse
   const wet = ctx.createGain()
   wet.gain.value = 0.22
   wet.connect(reverb).connect(master)
   // Ett delat brus som alla brusljud klipper ur, i stället för att skapa nytt varje gång.
-  const noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate)
-  const nd = noise.getChannelData(0)
-  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1
+  const noise = ctx.createBuffer(1, data.noise.length, ctx.sampleRate)
+  noise.getChannelData(0).set(data.noise)
 
   return { ctx, out: master, wet, noise }
 }
 
-// Mobiler stänger av ljudutgången efter en stunds tystnad, och nästa ljud kommer då för
-// sent – efter animationen det hör till. Under ett pass spelas därför en helt tyst signal
-// (bara nollor, inget brus) som håller utgången vaken. Utanför pass stängs ljudet av helt.
+/** Bygger en ny motor (bara i en riktig tryckning) och lyssnar på om telefonen avbryter den. */
+function newEngine(): Engine {
+  const e = build()
+  diag.engines++
+  gestureStarted = false
+  needsRebuild = false
+  resumeAskedAt = 0
+  clockSample = null
+  log(`ny motor nr ${diag.engines} (${e.ctx.state}, ${e.ctx.sampleRate} Hz)`)
+  e.ctx.addEventListener?.('statechange', () => {
+    if (engine?.ctx !== e.ctx) return
+    const state = e.ctx.state as string
+    log(`läge: ${state}`)
+    // Avbruten av telefonen (samtal, Siri, en annan app): byt motor vid nästa tryckning.
+    if (state === 'interrupted') {
+      needsRebuild = true
+      flushLive()
+    }
+  })
+  return e
+}
+
+/** Stänger motorn helt. En ny byggs vid nästa tryckning. */
+function dropEngine(reason: string) {
+  if (!engine) return
+  log(`motorn stängd: ${reason}`)
+  stopKeepAlive()
+  flushLive()
+  const old = engine.ctx
+  engine = null
+  gestureStarted = false
+  needsRebuild = false
+  resumeAskedAt = 0
+  clockSample = null
+  try {
+    void old.close().catch(() => {})
+  } catch {
+    /* redan stängd */
+  }
+}
+
+// En helt tyst signal (bara nollor) som hålls igång så länge motorn finns. Den hindrar att
+// ljudutgången somnar, så att nästa ljud inte kommer för sent. Den stoppas när motorn stängs.
 let keepAlive: AudioBufferSourceNode | null = null
-let sessionActive = false
-let sleepTimer: ReturnType<typeof setTimeout> | undefined
 
 function startKeepAlive() {
   if (!engine || keepAlive) return
@@ -90,68 +162,27 @@ function stopKeepAlive() {
   } catch {
     /* redan stoppad */
   }
-  keepAlive?.disconnect()
+  try {
+    keepAlive?.disconnect()
+  } catch {
+    /* motorn är redan stängd */
+  }
   keepAlive = null
 }
 
-/** Ett pass börjar: ljudet hålls redo så att effekterna kommer i takt med animationerna. */
+/** Ett pass börjar. Förr väcktes ljudet här och stängdes efter passet; nu hålls motorn vaken
+ *  så länge appen syns, så det finns inget att göra. Funktionerna finns kvar för passets skull. */
 export function audioSessionStart() {
-  sessionActive = true
-  clearTimeout(sleepTimer)
-  if (engine) startKeepAlive()
+  /* inget att göra */
 }
 
-/** Ett pass är slut: när sista ljudet klingat ut (`afterMs`) stängs ljudmotorn av helt. */
-export function audioSessionEnd(afterMs = 0) {
-  sessionActive = false
-  clearTimeout(sleepTimer)
-  const sleep = () => {
-    if (sessionActive) return
-    // Läser rösten fortfarande? Vänta. Att stänga ljudet mitt i en mening kan tysta rösten.
-    if (speechBusy()) return void (sleepTimer = setTimeout(sleep, 1500))
-    stopKeepAlive()
-    suspendSelf()
-    // Ljudläget ("playback") lämnas som det är. Att växla det fram och tillbaka mellan pass
-    // gav på nyare iPhone att ibland rösten och ibland ljudeffekterna föll bort.
-  }
-  sleepTimer = setTimeout(sleep, afterMs)
+/** Ett pass är slut. Motorn får stå kvar; den stängs först när appen göms. */
+export function audioSessionEnd(_afterMs = 0) {
+  /* inget att göra */
 }
 
-/** Felsökningsuppgifter om ljudet: hur ofta ljudmotorn avbrutits och hur uppläsningarna gått. */
-const diag = { interruptions: 0, resumes: 0, spoken: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '', skipped: 0, flushed: 0 }
-
-// På vissa telefoner (sett på iPhone 17) delar rösten och ljudeffekterna inte på ljudutgången:
-// när den ena börjar tystnar den andra. Då gällde förut "den som kom sist vinner", vilket gav
-// att ibland rösten och ibland ljudeffekterna föll bort. Har appen sett en sådan krock turas
-// de om i stället: rösten har företräde, och ljudeffekterna väntar tills den läst klart.
-const CONFLICT_KEY = 'audioConflict'
-let conflict = (() => {
-  try {
-    return localStorage.getItem(CONFLICT_KEY) === '1'
-  } catch {
-    return false
-  }
-})()
-function setConflict(on: boolean) {
-  if (conflict === on) return
-  conflict = on
-  try {
-    if (on) localStorage.setItem(CONFLICT_KEY, '1')
-    else localStorage.removeItem(CONFLICT_KEY)
-  } catch {
-    /* gäller då tills appen stängs */
-  }
-}
-
-/** Satt när appen själv har stängt av ljudmotorn (till skillnad från att telefonen gjort det). */
-let selfSuspended = false
-function suspendSelf() {
-  if (engine?.ctx.state !== 'running') return
-  selfSuspended = true
-  void engine.ctx.suspend()
-}
-
-/** Ljud som är startade eller står på tur. Avbryts ljudmotorn stoppas de. */
+/** Ljud som är startade eller står på tur. Stängs eller avbryts motorn stoppas de, så att de
+ *  inte kommer i en klump senare. */
 const live = new Set<AudioScheduledSourceNode>()
 function track(node: AudioScheduledSourceNode) {
   live.add(node)
@@ -164,14 +195,8 @@ function flushLive() {
     } catch {
       /* redan stoppad */
     }
-    diag.flushed++
   }
   live.clear()
-}
-
-/** Rösten läser just nu (eller ska strax börja). */
-function talking(): boolean {
-  return liveUtterance !== null || speechBusy()
 }
 
 /** Rösten läser, eller har något på kö. */
@@ -179,77 +204,146 @@ function speechBusy(): boolean {
   return typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)
 }
 
-/** Väcker ljudmotorn om den har stannat medan appen syns: iPhone avbryter den ibland själv,
- *  till exempel när rösten börjar eller slutar läsa. Utan det här förblev ljudeffekterna tysta
- *  tills nästa tryckning – och då hann tryckningens eget ljud inte med. */
-function wake() {
-  if (!engine || typeof document === 'undefined' || document.visibilityState !== 'visible') return
-  if (!getSnap().settings.sound || engine.ctx.state === 'running') return
-  // Aldrig medan rösten läser: att starta ljudeffekterna då kan tysta den.
-  if (talking()) return
-  diag.resumes++
-  void engine.ctx.resume().catch(() => {})
+/** Sant om motorns klocka har rört sig sedan förra tryckningen. En motor kan säga "running"
+ *  och ändå stå still – då hörs ingenting, och den ska bytas. */
+function clockMoves(): boolean {
+  if (!engine || !clockSample) return true
+  const real = performance.now() - clockSample.real
+  const moved = engine.ctx.currentTime - clockSample.ctx
+  return !(real > 800 && moved < 0.05)
 }
 
-/** iPhone spelar bara upp ljud som startats av en tryckning, och tystar webbljud när
- *  ringsignalen är avstängd. Därför väcks ljudet vid varje tryckning, och appen ber om
- *  att få spela upp som en vanlig mediaapp. */
-function unlock() {
+function sampleClock() {
+  if (engine) clockSample = { ctx: engine.ctx.currentTime, real: performance.now() }
+}
+
+/** Ber motorn starta, och håller reda på om starten blir klar. */
+function askResume(ctx: AudioContext) {
+  if (!resumeAskedAt) resumeAskedAt = performance.now()
+  try {
+    void ctx.resume().then(
+      () => {
+        if (engine?.ctx === ctx) resumeAskedAt = 0
+      },
+      (err) => log(`start nekad: ${String(err?.name ?? err)}`),
+    )
+  } catch (err) {
+    log(`start nekad: ${String((err as Error)?.name ?? err)}`)
+  }
+}
+
+/** Väcker eller startar ljudet. `real` = anropet kommer från en riktig tryckning (fingret
+ *  släpptes eller en tangent trycktes). Bara då får en motor byggas, bytas eller få sin start. */
+function unlock(real: boolean) {
   if (!getSnap().settings.sound) return
   try {
+    if (!real) {
+      // pointerdown: väck bara en motor som redan har fått en riktig start. Då är den igång
+      // när fingret släpps och svaret räknas.
+      if (engine && gestureStarted && engine.ctx.state !== 'running') askResume(engine.ctx)
+      return
+    }
     const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
     if (session && session.type !== 'playback') session.type = 'playback'
-    engine ??= build()
+    if (engine) {
+      // Byt en trasig motor: avbruten, stillastående, eller en start som aldrig blev klar.
+      if (needsRebuild) dropEngine('avbruten av telefonen')
+      else if (gestureStarted && engine.ctx.state === 'running' && !clockMoves()) dropEngine('klockan står still')
+      else if (resumeAskedAt && performance.now() - resumeAskedAt > 400 && engine.ctx.state !== 'running') dropEngine('starten blev aldrig klar')
+      else if ((engine.ctx.state as string) === 'closed') dropEngine('stängd')
+    }
+    engine ??= newEngine()
     const { ctx } = engine
-    if (ctx.state !== 'running' && !(conflict && talking())) {
-      void ctx.resume()
+    if (!gestureStarted || ctx.state !== 'running') {
+      // Starten: resume och ett enda tyst sampel som spelas direkt. Görs en gång per motor
+      // även om den redan säger "running".
+      askResume(ctx)
       const src = ctx.createBufferSource()
       src.buffer = ctx.createBuffer(1, 1, 22050)
       src.connect(ctx.destination)
       src.start(0)
+      if (!gestureStarted) log(`startad i en tryckning (${ctx.state})`)
+      gestureStarted = true
     }
-    if (sessionActive) startKeepAlive()
-    else {
-      // Utanför pass: väck ljudet för ett enstaka ljud och stäng av igen strax efteråt.
-      clearTimeout(sleepTimer)
-      const idle = () => {
-        if (sessionActive || engine?.ctx.state !== 'running') return
-        // Inte medan rösten läser: då kan uppläsningen klippas av.
-        if (speechBusy()) return void (sleepTimer = setTimeout(idle, 1500))
-        suspendSelf()
-      }
-      sleepTimer = setTimeout(idle, 4000)
-    }
+    startKeepAlive()
+    sampleClock()
     syncLag()
-  } catch {
-    /* ljud är inte nödvändigt */
+  } catch (err) {
+    log(`fel vid start: ${String((err as Error)?.message ?? err)}`)
   }
 }
+
+/** En tryckning ger flera händelser. pointerdown får bara väcka; de övriga är riktiga
+ *  tryckningar. Är motorn redan startad på riktigt och dess klocka rör sig behövs inget mer. */
+function onInput(e: Event) {
+  if (e.type === 'pointerdown') return unlock(false)
+  if (engine && gestureStarted && !needsRebuild && engine.ctx.state === 'running' && keepAlive && clockMoves()) return sampleClock()
+  unlock(true)
+}
+
 if (typeof window !== 'undefined') {
-  for (const ev of ['pointerdown', 'touchend', 'keydown'] as const) window.addEventListener(ev, unlock, { capture: true, passive: true })
-  // Spara batteri när appen inte syns; ljudet väcks igen vid nästa tryckning.
+  for (const ev of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const) window.addEventListener(ev, onInput, { capture: true, passive: true })
+  // Göms appen stängs motorn helt; en ny byggs vid nästa tryckning.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && engine?.ctx.state === 'running') suspendSelf()
-    // Tillbaka i appen mitt i ett pass: väck ljudet direkt i stället för vid nästa tryckning.
-    // (iPhone kan också ha avbrutit ljudet själv, t.ex. vid ett samtal – läget heter då "interrupted".)
-    else if (document.visibilityState === 'visible' && sessionActive && engine && engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => {})
+    if (document.visibilityState === 'hidden') dropEngine('appen gömdes')
+    else clearStuckSpeech()
+  })
+  window.addEventListener('pagehide', () => dropEngine('sidan lämnades'))
+  window.addEventListener('pageshow', (e) => {
+    if ((e as PageTransitionEvent).persisted) dropEngine('sidan återställdes')
   })
 }
 
-/** Ljudmotorns läge, för felsökning i inställningarna. */
+/** Bygger om ljudmotorn (knapp i ljuddiagnosen; anropas i en tryckning). */
+export function rebuildAudio() {
+  dropEngine('ombyggd för hand')
+  unlock(true)
+}
+
+const isStandalone = () =>
+  typeof window !== 'undefined' &&
+  (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true)
+
+/** Ljudets läge, för ljuddiagnosen i inställningarna. */
 export function audioStatus() {
   const ctx = engine?.ctx as (AudioContext & { outputLatency?: number }) | undefined
   const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const os = ua.match(/OS (\d+[_\d]*) like Mac/)?.[1]?.replace(/_/g, '.') ?? ua.match(/Android [\d.]+/)?.[0] ?? 'okänt'
+  const speech = typeof speechSynthesis !== 'undefined' ? speechSynthesis : undefined
   return {
-    state: ctx ? (ctx.state as string) : 'inte startad',
+    os,
+    standalone: isStandalone(),
+    state: ctx ? (ctx.state as string) : 'ingen motor',
+    gestureStarted,
+    clock: ctx ? Number(ctx.currentTime.toFixed(2)) : 0,
+    clockMoves: clockMoves(),
+    keepAlive: !!keepAlive,
     sampleRate: ctx?.sampleRate ?? 0,
     latencyMs: ctx ? Math.round(((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000) : 0,
     session: session?.type ?? 'saknas',
-    voice: currentVoice()?.name ?? 'ingen japansk röst',
+    voice: currentVoice()?.name ?? (listVoices().length ? '–' : 'systemets (tom röstlista)'),
     voices: listVoices().length,
+    speechState: speech ? [speech.speaking && 'läser', speech.pending && 'på kö', speech.paused && 'pausad'].filter(Boolean).join(', ') || 'tyst' : 'saknas',
+    primed: speechPrimed,
     ...diag,
-    conflict,
+    log: [...audioLog],
   }
+}
+
+/** Hela läget som text, att kopiera och skicka vid felsökning. */
+export function audioReport(): string {
+  const s = audioStatus()
+  return [
+    `Japanskan ljudrapport`,
+    `System: ${s.os} · hemskärmsapp: ${s.standalone ? 'ja' : 'nej'}`,
+    `Motor: ${s.state} · startad i tryckning: ${s.gestureStarted ? 'ja' : 'nej'} · klocka: ${s.clock} s (${s.clockMoves ? 'rör sig' : 'står still'}) · håll-vaken: ${s.keepAlive ? 'på' : 'av'}`,
+    `${s.sampleRate} Hz · ${s.latencyMs} ms · ljudläge: ${s.session} · motorer byggda: ${s.engines}`,
+    `Röst: ${s.voice} (${s.voices} japanska) · tal: ${s.speechState} · upplåst: ${s.primed ? 'ja' : 'nej'}`,
+    `Uppläsningar: ${s.spoken} begärda, ${s.started} startade, ${s.ended} klara, ${s.guarded} utan besked, ${s.speechErrors} fel${s.lastSpeechError ? ` (${s.lastSpeechError})` : ''}`,
+    `Logg:`,
+    ...s.log.map((l) => '  ' + l),
+  ].join('\n')
 }
 
 /** Hur många millisekunder ljudet når örat efter att det startats. Enheten rapporterar
@@ -281,14 +375,13 @@ let override: Engine | null = null
 function audio(): Engine | null {
   if (override) return override
   if (!getSnap().settings.sound) return null
-  unlock()
+  // Ett ljud får aldrig bygga en motor: det får bara en riktig tryckning göra, och den har
+  // redan gjort det när ett ljud för ett svar ska spelas (lyssnarna ligger först på sidan).
   if (!engine) return null
-  // Rösten läser och delar inte ljudutgången med ljudeffekterna: hoppa över effekten hellre
-  // än att tysta rösten. Likaså om telefonen har avbrutit ljudet – annars läggs effekterna på
-  // kö och kommer alla på en gång när ljudet startar igen.
-  if ((conflict && talking()) || (engine.ctx.state as string) === 'interrupted') {
-    diag.skipped++
-    return null
+  if (engine.ctx.state !== 'running') {
+    // Avbruten eller ännu inte startad: hoppa över ljudet hellre än att lägga det på kö.
+    if (!gestureStarted || needsRebuild) return null
+    askResume(engine.ctx)
   }
   return engine
 }
@@ -431,6 +524,8 @@ export function prepareHarp() {
   }
   const next = (i: number) => {
     if (i >= notes.length) return
+    // Motorn kan ha stängts under tiden (appen gömdes): då avbryts förberedelsen.
+    if (engine?.ctx !== ctx) return
     stringBuffer(ctx, note(notes[i]))
     idle(() => next(i + 1))
   }
@@ -711,15 +806,17 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
       else if (how === 'guard') diag.guarded++
       // "canceled" och "interrupted" är avbrott appen själv gjort, inte fel.
       else if (error !== 'canceled' && error !== 'interrupted') {
+        // Felkoden (not-allowed, audio-busy, synthesis-failed …) är den viktigaste ledtråden
+        // när rösten är tyst.
         diag.speechErrors++
         diag.lastSpeechError = error || 'okänt'
+        log(`talfel: ${error || 'okänt'}`)
       }
       if (liveUtterance === u) liveUtterance = null
-      // Uppläsningen kan ha fått telefonen att avbryta ljudeffekterna: väck dem igen.
-      wake()
       if (i + 1 < queue.length) setTimeout(() => next(i + 1), gapMs)
       else next(i + 1)
     }
+    u.onstart = () => void diag.started++
     u.onend = () => after('end')
     u.onerror = (e) => after('error', (e as SpeechSynthesisErrorEvent).error)
     // Om rösten aldrig meddelar att den är klar (händer på vissa enheter) går vi vidare
@@ -740,11 +837,43 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
 
 export function stopSpeaking() {
   speechRun++
-  const was = liveUtterance !== null
   cancelSpeech()
   liveUtterance = null
-  // Rösten är tyst nu: ljudeffekterna kan komma tillbaka.
-  if (was) setTimeout(wake, 80)
+}
+
+/** iPhone tillåter den första uppläsningen bara i en tryckning. Därför sägs en tom, tyst
+ *  mening vid den första tryckningen; efter det får appen läsa upp på egen hand, till
+ *  exempel när ett ordkort visas. */
+let speechPrimed = false
+function primeSpeech() {
+  if (speechPrimed || !canSpeak) return
+  speechPrimed = true
+  try {
+    const u = new SpeechSynthesisUtterance(' ')
+    u.volume = 0
+    u.lang = 'ja-JP'
+    speechSynthesis.speak(u)
+    log('talet upplåst')
+  } catch (err) {
+    log(`talet kunde inte låsas upp: ${String((err as Error)?.message ?? err)}`)
+  }
+}
+if (typeof window !== 'undefined' && canSpeak) {
+  for (const ev of ['touchend', 'click', 'keydown'] as const) window.addEventListener(ev, primeSpeech, { capture: true, passive: true, once: true })
+}
+
+/** Talkön kan fastna efter att appen legat i bakgrunden. När appen visas igen töms den. */
+function clearStuckSpeech() {
+  if (!canSpeak) return
+  try {
+    if (speechSynthesis.speaking || speechSynthesis.pending || speechSynthesis.paused) {
+      speechSynthesis.cancel()
+      liveUtterance = null
+      log('talkön tömd')
+    }
+  } catch {
+    /* inget att göra */
+  }
 }
 
 // ---------------------------------------------------------------- Partiklar
