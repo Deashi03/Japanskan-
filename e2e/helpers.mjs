@@ -37,6 +37,8 @@ export async function newPage(browser, url, { time = DAY0 } = {}) {
     window.__spoken = []
     if (!window.speechSynthesis) return
     window.speechSynthesis.speak = (u) => {
+      // Den tysta meningen som låser upp talet vid första tryckningen räknas inte.
+      if (u.volume === 0) return
       window.__spoken.push(u.text)
       setTimeout(() => u.onend && u.onend(), 50)
     }
