@@ -183,3 +183,52 @@ test('rösten avbryts bara när den faktiskt läser, och nästa uppläsning vän
   assert.match(await page.$eval('#sound-status', (e) => e.innerText), /uppläsningar: 3 startade, 3 klara, 0 utan besked, 0 fel/)
   assert.deepEqual(errors, [])
 })
+
+test('när rösten och ljudeffekterna inte kan dela på ljudet får rösten läsa klart först', async () => {
+  const words = (await import('./helpers.mjs')).read('exempel-ordlista.json').words
+  const mock = () => {
+    let busy = false
+    Object.defineProperty(window.speechSynthesis, 'speaking', { get: () => busy, configurable: true })
+    window.speechSynthesis.speak = (u) => {
+      window.__spoken.push(u.text)
+      busy = true
+      setTimeout(() => { busy = false; u.onend && u.onend() }, 3000)
+    }
+    window.speechSynthesis.cancel = () => { busy = false }
+  }
+  const run = async (conflict) => {
+    const { page, ctx, errors } = await newPage(browser, server.url, { time: DEC20 })
+    await ctx.addInitScript(mock)
+    // Appen har (eller har inte) sett att telefonen tystar det ena när det andra börjar.
+    if (conflict) await ctx.addInitScript(() => localStorage.setItem('audioConflict', '1'))
+    await page.reload()
+    await page.waitForSelector('.home')
+    await importFile(page, 'exempel-ordlista.json')
+    await page.click('.nav-item:nth-of-type(2)')
+    await page.fill('.search', words[0].word)
+    await page.waitForTimeout(300)
+    await page.click('.wordrow')
+    await page.waitForSelector('.modal .wc-speak .speak')
+    // Rösten börjar läsa (tre sekunder), och under tiden ska en ljudeffekt spelas.
+    await page.click('.modal .wc-speak .speak')
+    await page.keyboard.press('Escape')
+    if (await page.$('.modal')) await page.click('.modal-head button')
+    await page.click('.nav-item:nth-of-type(4)')
+    await page.click('#sound-test')
+    await page.clock.runFor(400)
+    await page.waitForSelector('#sound-status')
+    const status = await page.$eval('#sound-status', (e) => e.innerText)
+    assert.deepEqual(errors, [])
+    await page.close()
+    return status
+  }
+  // Utan krock spelas effekten som vanligt, även medan rösten läser.
+  const normal = await run(false)
+  assert.match(normal, /överhoppade effekter: 0/)
+  assert.match(normal, /turordning: av/)
+  // Med krock hoppas effekten över, så att rösten inte tystnar.
+  const taking = await run(true)
+  assert.match(taking, /turordning: på/)
+  const skipped = Number(taking.match(/överhoppade effekter: (\d+)/)[1])
+  assert.ok(skipped >= 1, `effekter hoppades över medan rösten läste: ${taking}`)
+})
