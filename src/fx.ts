@@ -21,6 +21,13 @@ function build(existing?: AudioContext): Engine {
     } catch {
       ctx = new Ctor()
     }
+  // Avbryter telefonen ljudet under ett pass (läget blir "interrupted" eller "suspended")
+  // försöker appen starta det igen direkt, i stället för att vänta på nästa tryckning.
+  ctx.addEventListener?.('statechange', () => {
+    if ((ctx.state as string) === 'running') return
+    diag.interruptions++
+    if (sessionActive) setTimeout(wake, 150)
+  })
   const comp = ctx.createDynamicsCompressor()
   comp.threshold.value = -18
   comp.ratio.value = 4
@@ -87,13 +94,34 @@ export function audioSessionStart() {
 export function audioSessionEnd(afterMs = 0) {
   sessionActive = false
   clearTimeout(sleepTimer)
-  sleepTimer = setTimeout(() => {
+  const sleep = () => {
     if (sessionActive) return
+    // Läser rösten fortfarande? Vänta. Att stänga ljudet mitt i en mening kan tysta rösten.
+    if (speechBusy()) return void (sleepTimer = setTimeout(sleep, 1500))
     stopKeepAlive()
     if (engine?.ctx.state === 'running') void engine.ctx.suspend()
-    const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
-    if (session) session.type = 'auto'
-  }, afterMs)
+    // Ljudläget ("playback") lämnas som det är. Att växla det fram och tillbaka mellan pass
+    // gav på nyare iPhone att ibland rösten och ibland ljudeffekterna föll bort.
+  }
+  sleepTimer = setTimeout(sleep, afterMs)
+}
+
+/** Felsökningsuppgifter om ljudet: hur ofta ljudmotorn avbrutits och hur uppläsningarna gått. */
+const diag = { interruptions: 0, resumes: 0, spoken: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '' }
+
+/** Rösten läser, eller har något på kö. */
+function speechBusy(): boolean {
+  return typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)
+}
+
+/** Väcker ljudmotorn om den har stannat medan appen syns: iPhone avbryter den ibland själv,
+ *  till exempel när rösten börjar eller slutar läsa. Utan det här förblev ljudeffekterna tysta
+ *  tills nästa tryckning – och då hann tryckningens eget ljud inte med. */
+function wake() {
+  if (!engine || typeof document === 'undefined' || document.visibilityState !== 'visible') return
+  if (!getSnap().settings.sound || engine.ctx.state === 'running') return
+  diag.resumes++
+  void engine.ctx.resume().catch(() => {})
 }
 
 /** iPhone spelar bara upp ljud som startats av en tryckning, och tystar webbljud när
@@ -117,7 +145,13 @@ function unlock() {
     else {
       // Utanför pass: väck ljudet för ett enstaka ljud och stäng av igen strax efteråt.
       clearTimeout(sleepTimer)
-      sleepTimer = setTimeout(() => !sessionActive && engine?.ctx.state === 'running' && void engine.ctx.suspend(), 4000)
+      const idle = () => {
+        if (sessionActive || engine?.ctx.state !== 'running') return
+        // Inte medan rösten läser: då kan uppläsningen klippas av.
+        if (speechBusy()) return void (sleepTimer = setTimeout(idle, 1500))
+        void engine.ctx.suspend()
+      }
+      sleepTimer = setTimeout(idle, 4000)
     }
     syncLag()
   } catch {
@@ -146,6 +180,7 @@ export function audioStatus() {
     session: session?.type ?? 'saknas',
     voice: currentVoice()?.name ?? 'ingen japansk röst',
     voices: listVoices().length,
+    ...diag,
   }
 }
 
@@ -562,6 +597,18 @@ export function speak(text: string, onDone?: () => void, raw = false) {
 /** Läser upp flera texter i följd med en paus emellan. Nästa text startar först när den
  *  förra har lästs klart och pausen har gått; en ny uppläsning eller `stopSpeaking`
  *  avbryter resten. */
+// Den uppläsning som pågår hålls kvar här. På iPhone kan en uppläsning som inget längre pekar
+// på städas bort mitt i, och då hörs den inte och meddelar aldrig att den är klar.
+let liveUtterance: SpeechSynthesisUtterance | null = null
+
+/** Avbryter rösten om den läser. Att avbryta när inget läses gör inget nytta, och på nyare
+ *  iPhone kan ett avbrott direkt före en ny uppläsning göra att den nya aldrig hörs. */
+function cancelSpeech(): boolean {
+  if (!canSpeak || !speechBusy()) return false
+  speechSynthesis.cancel()
+  return true
+}
+
 export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: () => void, raw = false) {
   const queue = texts.filter(Boolean)
   if (!canSpeak || !queue.length) {
@@ -569,33 +616,52 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
     return
   }
   const run = ++speechRun
-  speechSynthesis.cancel()
+  // Måste något avbrytas först får rösten en kort stund på sig innan nästa mening startas.
+  const settle = cancelSpeech() ? 120 : 0
   const next = (i: number) => {
     if (run !== speechRun) return
     if (i >= queue.length) return onDone?.()
     const u = utter(queue[i], raw)
+    liveUtterance = u
     let done = false
-    const after = () => {
+    const after = (how: 'end' | 'error' | 'guard', error = '') => {
       if (done) return
       done = true
       clearTimeout(guard)
+      if (how === 'end') diag.ended++
+      else if (how === 'guard') diag.guarded++
+      // "canceled" och "interrupted" är avbrott appen själv gjort, inte fel.
+      else if (error !== 'canceled' && error !== 'interrupted') {
+        diag.speechErrors++
+        diag.lastSpeechError = error || 'okänt'
+      }
+      if (liveUtterance === u) liveUtterance = null
+      // Uppläsningen kan ha fått telefonen att avbryta ljudeffekterna: väck dem igen.
+      wake()
       if (i + 1 < queue.length) setTimeout(() => next(i + 1), gapMs)
       else next(i + 1)
     }
-    u.onend = after
-    u.onerror = after
+    u.onend = () => after('end')
+    u.onerror = (e) => after('error', (e as SpeechSynthesisErrorEvent).error)
     // Om rösten aldrig meddelar att den är klar (händer på vissa enheter) går vi vidare
     // efter ungefär den tid meningen borde ta att läsa.
-    const guard = setTimeout(after, 1500 + [...queue[i]].length * 260)
+    const guard = setTimeout(() => after('guard'), 1500 + [...queue[i]].length * 260)
+    diag.spoken++
+    try {
+      // Rösten kan ha fastnat i pausat läge efter att appen legat i bakgrunden.
+      speechSynthesis.resume()
+    } catch {
+      /* finns inte överallt */
+    }
     speechSynthesis.speak(u)
   }
-  if (delayMs > 0) setTimeout(() => next(0), delayMs)
+  if (delayMs + settle > 0) setTimeout(() => next(0), delayMs + settle)
   else next(0)
 }
 
 export function stopSpeaking() {
   speechRun++
-  if (canSpeak) speechSynthesis.cancel()
+  cancelSpeech()
 }
 
 // ---------------------------------------------------------------- Partiklar
