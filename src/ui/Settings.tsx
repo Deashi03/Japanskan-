@@ -56,6 +56,7 @@ function SoundCheck() {
                 <div><dt>Utgång</dt><dd>{status.sampleRate} Hz · {status.latencyMs} ms · håll-vaken {status.keepAlive ? 'på' : 'av'} · ljudläge {status.session} · {status.engines} {status.engines === 1 ? 'motor byggd' : 'motorer byggda'}</dd></div>
                 <div><dt>Röst</dt><dd>{status.voice} ({status.voices} japanska röster) · {status.speechState} · {status.primed ? 'upplåst' : 'inte upplåst'}</dd></div>
                 <div><dt>Uppläsningar</dt><dd>{status.spoken} begärda, {status.started} startade, {status.ended} klara, {status.guarded} utan besked, {status.speechErrors} fel{status.lastSpeechError ? ` (${status.lastSpeechError})` : ''}</dd></div>
+                <div><dt>Röstens start</dt><dd>{status.startCount ? `${status.startVoiceMs} ms (median av ${status.startCount}) · senaste ${status.startLastMs} ms` : 'ingen mätning än'}</dd></div>
               </dl>
               <pre className="sound-log" id="sound-log">{status.log.length ? status.log.join('\n') : 'Loggen är tom.'}</pre>
             </>

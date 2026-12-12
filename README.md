@@ -87,9 +87,9 @@ göms. Talet låses upp med en tyst mening vid första tryckningen. Reglerna st�
 på iPhone 17 i systerappen Swechan, som delar ljudkoden.
 
 **Röst och ljudeffekter:** svarar du medan rösten läser tystas rösten, och effekten kommer efter
-en kort tystnad (0,15 s) i stället för ovanpå. Har rösten varit tyst en stund väcks den med en tyst
-mening först, så att första ordet inte klipps, och den startar aldrig i exakt samma ögonblick som
-en effekt. De första ljuden från en nystartad ljudmotor väntar en kort stund, och fördröjningen
+en kort tystnad (0,15 s) i stället för ovanpå. Under ett pass hålls rösten varm i bakgrunden (en tyst mening när den
+varit tyst i 1,5 s), så att en mening börjar direkt och hel, och den startar aldrig i exakt samma
+ögonblick som en effekt. De första ljuden från en nystartad ljudmotor väntar en kort stund, och fördröjningen
 som animationerna följer mäts en gång och sparas, så att den inte hoppar.
 
 **Ljuddiagnos:** under *Inställningar → Ljud → Ljuddiagnos* visas ljudets läge och en logg över de

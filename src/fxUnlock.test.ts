@@ -383,23 +383,65 @@ describe('rösten och ljudeffekterna', () => {
     expect(Math.min(...latestTimes(ctx, from2)) - ctx.currentTime).toBeCloseTo(0, 3)
   })
 
-  it('efter en stunds tystnad väcks rösten med en tyst mening först, så att första ordet inte klipps', async () => {
+  it('en mening lämnas direkt till rösten, utan någon uppvärmning framför', () => {
     pass(5000)
     fxm.speak('こんにちは')
-    expect(speech.said).toEqual([{ text: ' ', volume: 0 }, { text: 'こんにちは', volume: 1 }])
+    expect(speech.said).toEqual([{ text: 'こんにちは', volume: 1 }])
     speech.finish()
-    // Strax efteråt behövs ingen uppvärmning.
-    pass(500)
-    speech.said = []
-    fxm.speak('さようなら')
-    expect(speech.said).toEqual([{ text: 'さようなら', volume: 1 }])
-    speech.finish()
-    // Efter några sekunders tystnad igen: uppvärmning igen.
+  })
+
+  it('under ett pass hålls rösten varm i bakgrunden, och uppvärmningen stör varken meningar eller effekter', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    try {
+      tap() // en tryckning har låst upp talet
+      fxm.audioSessionStart()
+      speech.said = []
+      // Rösten har varit tyst en stund: en tyst mening sägs i bakgrunden.
+      pass(2000)
+      vi.advanceTimersByTime(400)
+      expect(speech.said).toEqual([{ text: ' ', volume: 0 }])
+      // Den tysta meningen pågår (telefonen säger att den läser). En effekt nu tystar inget och
+      // förskjuts inte …
+      speech.speaking = true
+      const ctx = last()
+      const from = ctx.times.length
+      pass(10)
+      fxm.fx.tap()
+      expect(speech.cancels).toBe(0)
+      expect(Math.min(...ctx.times.slice(from)) - ctx.currentTime).toBeCloseTo(0, 3)
+      // … och en riktig mening avbryter den inte, utan lämnas direkt till rösten (som läser den efter).
+      pass(200)
+      speech.said = []
+      fxm.speak('ねこ')
+      expect(speech.cancels).toBe(0)
+      expect(speech.said).toEqual([{ text: 'ねこ', volume: 1 }])
+      speech.finish()
+      // Strax efter en mening behövs ingen uppvärmning.
+      speech.said = []
+      pass(500)
+      vi.advanceTimersByTime(1200)
+      expect(speech.said).toEqual([])
+      // Efter passet slutar uppvärmningen.
+      fxm.audioSessionEnd()
+      pass(5000)
+      vi.advanceTimersByTime(2000)
+      expect(speech.said).toEqual([])
+    } finally {
+      fxm.audioSessionEnd()
+      vi.useRealTimers()
+    }
+  })
+
+  it('röstens startfördröjning mäts och visas i diagnosen', () => {
     pass(3000)
-    speech.said = []
-    fxm.speak('ありがとう')
-    expect(speech.said.map((s) => s.volume)).toEqual([0, 1])
+    fxm.speak('いぬ')
+    const u = speech.last as unknown as { onstart?: () => void }
+    pass(320)
+    u.onstart?.()
     speech.finish()
+    const s = fxm.audioStatus()
+    expect(s.startLastMs).toBe(320)
+    expect(fxm.audioReport()).toMatch(/Röstens start \(median av \d+\)/)
   })
 
   it('rösten startar inte i samma ögonblick som en effekt, utan strax efter', async () => {
@@ -409,7 +451,7 @@ describe('rösten och ljudeffekterna', () => {
     speech.said = []
     fxm.speak('ねこ')
     expect(speech.said.filter((s) => s.volume > 0)).toEqual([])
-    await new Promise((r) => setTimeout(r, 260))
+    await new Promise((r) => setTimeout(r, 200))
     expect(speech.said.filter((s) => s.volume > 0)).toEqual([{ text: 'ねこ', volume: 1 }])
     speech.finish()
   })
