@@ -24,8 +24,19 @@ function build(existing?: AudioContext): Engine {
   // Avbryter telefonen ljudet under ett pass (läget blir "interrupted" eller "suspended")
   // försöker appen starta det igen direkt, i stället för att vänta på nästa tryckning.
   ctx.addEventListener?.('statechange', () => {
-    if ((ctx.state as string) === 'running') return
+    if ((ctx.state as string) === 'running') return void (selfSuspended = false)
+    // Det som stod på tur att spelas kastas, så att det inte kommer i en klump när ljudet
+    // startar igen.
+    flushLive()
+    if (selfSuspended) return
     diag.interruptions++
+    if (talking()) {
+      // Telefonen stängde ljudeffekterna därför att rösten började läsa: de två delar inte på
+      // ljudutgången här. Det kommer appen ihåg, och låter i fortsättningen rösten läsa klart
+      // innan ljudeffekterna väcks.
+      setConflict(true)
+      return
+    }
     if (sessionActive) setTimeout(wake, 150)
   })
   const comp = ctx.createDynamicsCompressor()
@@ -99,7 +110,7 @@ export function audioSessionEnd(afterMs = 0) {
     // Läser rösten fortfarande? Vänta. Att stänga ljudet mitt i en mening kan tysta rösten.
     if (speechBusy()) return void (sleepTimer = setTimeout(sleep, 1500))
     stopKeepAlive()
-    if (engine?.ctx.state === 'running') void engine.ctx.suspend()
+    suspendSelf()
     // Ljudläget ("playback") lämnas som det är. Att växla det fram och tillbaka mellan pass
     // gav på nyare iPhone att ibland rösten och ibland ljudeffekterna föll bort.
   }
@@ -107,7 +118,61 @@ export function audioSessionEnd(afterMs = 0) {
 }
 
 /** Felsökningsuppgifter om ljudet: hur ofta ljudmotorn avbrutits och hur uppläsningarna gått. */
-const diag = { interruptions: 0, resumes: 0, spoken: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '' }
+const diag = { interruptions: 0, resumes: 0, spoken: 0, ended: 0, guarded: 0, speechErrors: 0, lastSpeechError: '', skipped: 0, flushed: 0 }
+
+// På vissa telefoner (sett på iPhone 17) delar rösten och ljudeffekterna inte på ljudutgången:
+// när den ena börjar tystnar den andra. Då gällde förut "den som kom sist vinner", vilket gav
+// att ibland rösten och ibland ljudeffekterna föll bort. Har appen sett en sådan krock turas
+// de om i stället: rösten har företräde, och ljudeffekterna väntar tills den läst klart.
+const CONFLICT_KEY = 'audioConflict'
+let conflict = (() => {
+  try {
+    return localStorage.getItem(CONFLICT_KEY) === '1'
+  } catch {
+    return false
+  }
+})()
+function setConflict(on: boolean) {
+  if (conflict === on) return
+  conflict = on
+  try {
+    if (on) localStorage.setItem(CONFLICT_KEY, '1')
+    else localStorage.removeItem(CONFLICT_KEY)
+  } catch {
+    /* gäller då tills appen stängs */
+  }
+}
+
+/** Satt när appen själv har stängt av ljudmotorn (till skillnad från att telefonen gjort det). */
+let selfSuspended = false
+function suspendSelf() {
+  if (engine?.ctx.state !== 'running') return
+  selfSuspended = true
+  void engine.ctx.suspend()
+}
+
+/** Ljud som är startade eller står på tur. Avbryts ljudmotorn stoppas de. */
+const live = new Set<AudioScheduledSourceNode>()
+function track(node: AudioScheduledSourceNode) {
+  live.add(node)
+  node.addEventListener('ended', () => live.delete(node))
+}
+function flushLive() {
+  for (const n of live) {
+    try {
+      n.stop()
+    } catch {
+      /* redan stoppad */
+    }
+    diag.flushed++
+  }
+  live.clear()
+}
+
+/** Rösten läser just nu (eller ska strax börja). */
+function talking(): boolean {
+  return liveUtterance !== null || speechBusy()
+}
 
 /** Rösten läser, eller har något på kö. */
 function speechBusy(): boolean {
@@ -120,6 +185,8 @@ function speechBusy(): boolean {
 function wake() {
   if (!engine || typeof document === 'undefined' || document.visibilityState !== 'visible') return
   if (!getSnap().settings.sound || engine.ctx.state === 'running') return
+  // Aldrig medan rösten läser: att starta ljudeffekterna då kan tysta den.
+  if (talking()) return
   diag.resumes++
   void engine.ctx.resume().catch(() => {})
 }
@@ -134,7 +201,7 @@ function unlock() {
     if (session && session.type !== 'playback') session.type = 'playback'
     engine ??= build()
     const { ctx } = engine
-    if (ctx.state !== 'running') {
+    if (ctx.state !== 'running' && !(conflict && talking())) {
       void ctx.resume()
       const src = ctx.createBufferSource()
       src.buffer = ctx.createBuffer(1, 1, 22050)
@@ -149,7 +216,7 @@ function unlock() {
         if (sessionActive || engine?.ctx.state !== 'running') return
         // Inte medan rösten läser: då kan uppläsningen klippas av.
         if (speechBusy()) return void (sleepTimer = setTimeout(idle, 1500))
-        void engine.ctx.suspend()
+        suspendSelf()
       }
       sleepTimer = setTimeout(idle, 4000)
     }
@@ -162,7 +229,7 @@ if (typeof window !== 'undefined') {
   for (const ev of ['pointerdown', 'touchend', 'keydown'] as const) window.addEventListener(ev, unlock, { capture: true, passive: true })
   // Spara batteri när appen inte syns; ljudet väcks igen vid nästa tryckning.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && engine?.ctx.state === 'running') void engine.ctx.suspend()
+    if (document.visibilityState === 'hidden' && engine?.ctx.state === 'running') suspendSelf()
     // Tillbaka i appen mitt i ett pass: väck ljudet direkt i stället för vid nästa tryckning.
     // (iPhone kan också ha avbrutit ljudet själv, t.ex. vid ett samtal – läget heter då "interrupted".)
     else if (document.visibilityState === 'visible' && sessionActive && engine && engine.ctx.state !== 'running') void engine.ctx.resume().catch(() => {})
@@ -181,6 +248,7 @@ export function audioStatus() {
     voice: currentVoice()?.name ?? 'ingen japansk röst',
     voices: listVoices().length,
     ...diag,
+    conflict,
   }
 }
 
@@ -214,6 +282,14 @@ function audio(): Engine | null {
   if (override) return override
   if (!getSnap().settings.sound) return null
   unlock()
+  if (!engine) return null
+  // Rösten läser och delar inte ljudutgången med ljudeffekterna: hoppa över effekten hellre
+  // än att tysta rösten. Likaså om telefonen har avbrutit ljudet – annars läggs effekterna på
+  // kö och kommer alla på en gång när ljudet startar igen.
+  if ((conflict && talking()) || (engine.ctx.state as string) === 'interrupted') {
+    diag.skipped++
+    return null
+  }
   return engine
 }
 
@@ -239,6 +315,7 @@ function tone(freq: number, start: number, dur: number, opts: ToneOpts = {}) {
     g.connect(send).connect(e.wet)
   }
   osc.start(t)
+  track(osc)
   osc.stop(t + dur + 0.05)
 }
 
@@ -260,6 +337,7 @@ function noise(start: number, dur: number, opts: { from: number; to?: number; q?
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
   src.connect(f).connect(g).connect(e.out)
   src.start(t, Math.random() * Math.max(0, 1 - dur), dur + 0.05)
+  track(src)
 }
 
 /** Marimbaliknande ton: grundton, en snabbt avklingande överton och ett litet anslag. */
@@ -325,6 +403,7 @@ function harp(freq: number, start: number, gain = 0.2) {
   g.connect(e.out)
   g.connect(send).connect(e.wet)
   src.start(e.ctx.currentTime + start)
+  track(src)
 }
 
 // Avslutningens toner, i halvtoner från C5.
@@ -661,7 +740,11 @@ export function speakAll(texts: string[], gapMs = 1500, delayMs = 0, onDone?: ()
 
 export function stopSpeaking() {
   speechRun++
+  const was = liveUtterance !== null
   cancelSpeech()
+  liveUtterance = null
+  // Rösten är tyst nu: ljudeffekterna kan komma tillbaka.
+  if (was) setTimeout(wake, 80)
 }
 
 // ---------------------------------------------------------------- Partiklar
