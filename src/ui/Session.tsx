@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { audioSessionEnd, audioSessionStart, canSpeak, celebrate, FINALE_AT, fx, HIT_TIMES, prepareHarp, speak, speakAll, stopSpeaking, streakFireworks } from '../fx'
 import { getNoListen, useNoListen } from '../prefs'
 import {
@@ -156,8 +156,8 @@ function SessionClock({ elapsedRef, total, overtime, combo, answered, progress }
   return (
     <>
       <div className="progress" role="progressbar" aria-label="Framsteg" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
-        <div className="progress-fill" style={{ transform: `scaleX(${pct / 100})` }}>
-          {combo > 0 && <i className="shine" key={answered} />}
+        <div className="progress-fill" style={{ transform: `translateX(${pct - 100}%)` }}>
+          {combo > 0 && <i className="shine" style={{ left: `${100 - pct}%` }} key={answered} />}
         </div>
       </div>
       <span className="clock">{unlimited ? mmss(elapsed) : overtime ? '+' + mmss(Math.max(0, elapsed - total)) : mmss(Math.max(0, total - elapsed))}</span>
@@ -196,6 +196,22 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
   const elapsedRef = useRef(resume?.elapsed ?? 0)
   const rootRef = useRef<HTMLDivElement>(null)
   useViewportFit(rootRef)
+  // Svarsrutan ligger ovanpå frågan. Frågan får lika mycket extra plats längst ned, så att det som
+  // hamnar under rutan går att rulla fram.
+  const sheetRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    const sheet = sheetRef.current
+    if (!root || !sheet) return
+    const fit = () => root.style.setProperty('--sheet-h', `${sheet.offsetHeight}px`)
+    fit()
+    const watch = new ResizeObserver(fit)
+    watch.observe(sheet)
+    return () => {
+      watch.disconnect()
+      root.style.removeProperty('--sheet-h')
+    }
+  }, [phase, feedback])
 
   // Exempelmeningar och böjningar läses in för orden i kön, några i taget i förväg.
   const [extrasReady, setExtrasReady] = useState(0)
@@ -322,7 +338,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [turnNo])
 
-  async function introDone() {
+  function introDone() {
     if (turn?.kind !== 'intro') return
     // Visa ordkortet en del i taget; först efter sista delen börjar frågorna.
     const parts = introParts(turn.word)
@@ -336,7 +352,8 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
     }
     const now = Date.now()
     if (!getSnap().cards.has(turn.word.id)) {
-      await actions.saveCard(turn.word.id, newCard(now))
+      // Kortet finns i minnet direkt. Skärmen väntar inte på att det skrivits till databasen.
+      void actions.saveCard(turn.word.id, newCard(now))
       setTally((t) => ({ ...t, newWords: t.newWords + 1 }))
     }
     advance(afterIntro(queue, turn.item))
@@ -344,12 +361,12 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
 
   /** "Kan redan": ordet hoppar över inlärningen och läggs direkt bland orden som repeteras.
    *  I stället presenteras nästa nya ord, så passet får lika många nya ord som vanligt. */
-  async function markKnown() {
+  function markKnown() {
     if (turn?.kind !== 'intro') return
     stopSpeaking()
     const rest = queue.filter((q) => q !== turn.item)
     const replacement = nextFresh(getSnap(), queue)
-    await actions.saveCard(turn.word.id, knownCard(Date.now()))
+    void actions.saveCard(turn.word.id, knownCard(Date.now()))
     fx.pop(2)
     setKnown((k) => k + 1)
     advance(replacement ? [{ wordId: replacement.id, kind: 'intro' }, ...rest] : rest)
@@ -357,24 +374,24 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
 
   /** "Studera inte det här ordet": ordet pausas, så att det varken presenteras eller repeteras
    *  (det går att återuppta i ordlistan). Nästa nya ord presenteras i stället. */
-  async function skipWord() {
+  function skipWord() {
     if (turn?.kind !== 'intro') return
     stopSpeaking()
     const word = turn.word
     const rest = queue.filter((q) => q !== turn.item)
     const replacement = nextFresh(getSnap(), queue)
-    await actions.saveWords([{ ...word, suspended: true }])
+    void actions.saveWords([{ ...word, suspended: true }])
     setSkipped({ word, replacement: replacement?.id })
     advance(replacement ? [{ wordId: replacement.id, kind: 'intro' }, ...rest] : rest)
   }
 
   /** Ångra: ordet studeras igen och presenteras nu. Ersättaren tas bort om den inte hunnit påbörjas. */
-  async function undoSkip() {
+  function undoSkip() {
     if (!skipped) return
     const { word, replacement } = skipped
     setSkipped(null)
     const current = getSnap().words.get(word.id) ?? word
-    await actions.saveWords([{ ...current, suspended: false }])
+    void actions.saveWords([{ ...current, suspended: false }])
     const rest = queue.filter((q) => !(q.kind === 'intro' && q.wordId === replacement && !getSnap().cards.has(q.wordId)))
     goTo([{ wordId: word.id, kind: 'intro' }, ...rest])
   }
@@ -584,7 +601,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
       if (phase === 'feedback') {
         e.preventDefault()
         advance(queue)
-      } else if (phase === 'question' && turn?.kind === 'intro') void introDone()
+      } else if (phase === 'question' && turn?.kind === 'intro') introDone()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -649,7 +666,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
       {skipped && (
         <div className="undo-bar" role="status">
           <span><Ja className="strong">{skipped.word.word}</Ja> studeras inte.</span>
-          <button className="btn small" onClick={() => void undoSkip()}><Icon name="undo" size={16} /> Ångra</button>
+          <button className="btn small" onClick={() => undoSkip()}><Icon name="undo" size={16} /> Ångra</button>
         </div>
       )}
       {toast && (
@@ -657,7 +674,7 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
           <Icon name="flame" size={toast.level ? 36 : 28} /> {toast.text}
         </div>
       )}
-      <div className={'session-body' + (phase === 'feedback' && feedback && !feedback.correct ? ' nudge' : '')}>
+      <div className="session-body">
         {mode === 'extra' && <div className="notice slim">Extra övning – påverkar inte schemat</div>}
         {mode === 'overtime' && <div className="notice slim">Tiden är ute – vi gör klart de påbörjade orden ({queue.length} {queue.length === 1 ? 'fråga' : 'frågor'} kvar)</div>}
         {mode === 'bonus' && <div className="notice slim">Dagens repetitioner – {remainingReviews(queue).length} kvar</div>}
@@ -699,16 +716,16 @@ export function Session({ minutes, review = false, resume, onExit }: { minutes: 
         )}
       </div>
 
-      {turn?.kind === 'intro' && phase === 'question' && <IntroMenu key={turnNo} onKnown={() => void markKnown()} onSkip={() => void skipWord()} />}
+      {turn?.kind === 'intro' && phase === 'question' && <IntroMenu key={turnNo} onKnown={() => markKnown()} onSkip={() => skipWord()} />}
 
       {turn?.kind === 'intro' && phase === 'question' && (
         <footer className="session-foot">
-          <button className="btn primary big" onClick={() => void introDone()}>{introStep < introParts(turn.word).length ? 'Nästa' : 'Börja öva'}</button>
+          <button className="btn primary big" onClick={() => introDone()}>{introStep < introParts(turn.word).length ? 'Nästa' : 'Börja öva'}</button>
         </footer>
       )}
 
       {phase === 'feedback' && feedback && (
-        <footer className={'sheet ' + (feedback.correct ? 'good' : 'bad')} aria-live="polite">
+        <footer ref={sheetRef} className={'sheet ' + (feedback.correct ? 'good' : 'bad')} aria-live="polite">
           <div className="sheet-title">
             <span className="sheet-icon"><Icon name={feedback.correct ? 'check' : 'close'} size={20} /></span>
             <strong>{feedback.title}</strong>

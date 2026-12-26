@@ -1010,9 +1010,6 @@ function loop(prev: number) {
   const c = stage()
   if (!c) return
   const dpr = scale()
-  // Ytan ligger över hela skärmen. Den visas bara medan något ritas, så att webbläsaren
-  // inte behöver lägga ett genomskinligt lager över allt annat resten av tiden.
-  canvas!.style.display = 'block'
   const frame = (t: number) => {
     const dt = Math.min(40, t - prev) / 16.7
     prev = t
@@ -1050,6 +1047,10 @@ function loop(prev: number) {
       }
     }
     parts.length = alive
+    // Ytan ligger över hela skärmen. Den visas bara medan något ritas, så att webbläsaren
+    // inte behöver lägga ett genomskinligt lager över allt annat resten av tiden, och först när
+    // en bild är ritad: ett nytt, tomt lager kan annars blinka till som en mörk yta.
+    if (alive) canvas!.style.display = 'block'
     if (alive) requestAnimationFrame(frame)
     else {
       running = false
