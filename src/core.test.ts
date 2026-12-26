@@ -13,7 +13,7 @@ import { passLeft, validPass, type SavedPass } from './saved'
 import { japaneseVoices, pickVoice } from './voice'
 import { applySay, sayList } from './say'
 import { formatDue } from './srs'
-import { furigana } from './furigana'
+import { furigana, groupRuby } from './furigana'
 import type { Snapshot } from './store'
 import { DEFAULT_SETTINGS, type CardData, type Word } from './types'
 
@@ -561,19 +561,55 @@ describe('furigana i meningar', () => {
   const show = (ja: string, reading: string, fixed?: Parameters<typeof furigana>[2]) =>
     furigana(ja, reading, fixed)?.map((s) => (s.r ? `${s.t}[${s.r}]` : s.t)).join('')
   it('lägger läsningen på rätt kanji', () => {
-    expect(show('店で割引券をもらった。', 'みせで わりびきけんを もらった')).toBe('店[みせ]で割引券[わりびきけん]をもらった。')
-    expect(show('彼は冤罪を訴えている。', 'かれは えんざいを うったえている')).toBe('彼[かれ]は冤罪[えんざい]を訴[うった]えている。')
+    expect(show('店で割引券をもらった。', 'みせで わりびきけんを もらった')).toBe('店[みせ]で割[わり]引[びき]券[けん]をもらった。')
+    expect(show('彼は冤罪を訴えている。', 'かれは えんざいを うったえている')).toBe('彼[かれ]は冤[えん]罪[ざい]を訴[うった]えている。')
     expect(show('ラーメンを食べた。', 'ラーメンを たべた')).toBe('ラーメンを食[た]べた。')
-    expect(show('テストは5時からです。', 'テストは ごじからです')).toBe('テストは5時[ごじ]からです。')
+    expect(show('テストは5時からです。', 'テストは ごじからです')).toBe('テストは5[ご]時[じ]からです。')
     expect(show('これはペンです。', 'これは ペンです')).toBe('これはペンです。')
   })
   it('ett känt målord får exakt sin läsning även intill andra kanji', () => {
     expect(show('冤罪事件として報道された。', 'えんざいじけんとして ほうどうされた', { at: 0, len: 2, reading: 'えんざい' })).toBe(
-      '冤罪[えんざい]事件[じけん]として報道[ほうどう]された。',
+      '冤[えん]罪[ざい]事[じ]件[けん]として報[ほう]道[どう]された。',
     )
     // Stämmer inte den kända läsningen (ordet står böjt) används den vanliga uppdelningen.
     expect(show('道に迷った。', 'みちに まよった', { at: 2, len: 2, reading: 'まよう' })).toBe('道[みち]に迷[まよ]った。')
   })
+  it('ett の inne i en läsning förväxlas inte med partikeln の', () => {
+    expect(show('彼女の右手の中指には、', 'かのじょの みぎての なかゆびには')).toBe('彼[かの]女[じょ]の右[みぎ]手[て]の中[なか]指[ゆび]には、')
+    // Samma sak utan mellanslag i läsningen, och med andra kana som finns både i ord och mellan ord.
+    expect(show('彼女の写真', 'かのじょのしゃしん')).toBe('彼[かの]女[じょ]の写[しゃ]真[しん]')
+    expect(show('家柄が釣り合わない。', 'いえがらが つりあわない')).toBe('家[いえ]柄[がら]が釣[つ]り合[あ]わない。')
+    expect(show('日曜日、家族で行った。', 'にちようび かぞくで いった')).toBe('日[にち]曜[よう]日[び]、家[か]族[ぞく]で行[い]った。')
+  })
+  it('ord med egen läsning och årtal delas inte upp', () => {
+    expect(show('大人の人と今日話した。', 'おとなの ひとと きょう はなした')).toBe('大人[おとな]の人[ひと]と今日[きょう]話[はな]した。')
+    expect(show('1945年と二〇〇六年', 'せんきゅうひゃくよんじゅうごねんと にせんろくねん')).toBe('1945[せんきゅうひゃくよんじゅうご]年[ねん]と二〇〇六[にせんろく]年[ねん]')
+    expect(show('人々は受付にいた。', 'ひとびとは うけつけに いた')).toBe('人[ひと]々[びと]は受[うけ]付[つけ]にいた。')
+  })
+  it('läsningar som är längre än sitt tecken visas över hela ordet', () => {
+    const grouped = (ja: string, reading: string) => groupRuby(furigana(ja, reading)!).map((s) => (s.r ? `${s.t}[${s.r}]` : s.t)).join('')
+    expect(grouped('何年も試験勉強を', 'なんねんも しけんべんきょうを')).toBe('何[なん]年[ねん]も試験勉強[しけんべんきょう]を')
+    expect(grouped('東京で勉強', 'とうきょうで べんきょう')).toBe('東京[とうきょう]で勉強[べんきょう]')
+    expect(grouped('私は犬派', 'わたしは いぬは')).toBe('私[わたし]は犬[いぬ]派[は]')
+  })
+  it('alla meningar i ordlistorna får läsningen fördelad utan gissningar', () => {
+    const load = (name: string) => JSON.parse(readFileSync(new URL(`../ordlistor/${name}.json`, import.meta.url), 'utf8'))
+    const failed: string[] = []
+    let total = 0
+    for (const list of ['Horimiya', 'Ordlista']) {
+      for (const w of [...load(list).words, ...load(list + '-tillagg').enrich]) {
+        for (const e of [...(w.examples ?? []), ...(w.forms ?? []).map((f: { ex: unknown }) => f.ex)]) {
+          total++
+          const segs = furigana(e.ja, e.reading)
+          const kana = (s: string) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)).replace(/[^\u3040-\u309fー]/g, '')
+          // Allt i läsningen ska hamna någonstans, och inget kanji får en hel mening över sig.
+          if (!segs || segs.map((s) => kana(s.r ?? s.t)).join('') !== kana(e.reading) || segs.some((s) => s.r && /^[一-鿿]$/.test(s.t) && s.r.length > 5)) failed.push(e.ja)
+        }
+      }
+    }
+    expect(total).toBeGreaterThan(15000)
+    expect(failed).toEqual([])
+  }, 60000)
   it('ger upp i stället för att gissa när meningen och läsningen inte hör ihop', () => {
     expect(furigana('店で買った。', 'ぜんぜん ちがう')).toBeNull()
     expect(furigana('店で買った。', '')).toBeNull()

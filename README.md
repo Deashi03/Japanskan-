@@ -177,6 +177,8 @@ Testerna körs automatiskt för varje pull request och före varje publicering (
 | `src/srs.ts` | FSRS, färdigheter, omprov, övningsval |
 | `src/session.ts` | passets kö, övningar, rättning, förväxlingar |
 | `src/streak.ts` | ljudets nivå efter svitens längd (ren logik, testbar) |
+| `src/furigana.ts` | lägger läsningen över rätt kanji: väger alla uppdelningar mot kända läsningar och mellanslagen i läsningen |
+| `src/kanjiReadings.ts` | läsningar för cirka 3 150 kanji, ur [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project) © EDRDG, [CC BY-SA 4.0](https://www.edrdg.org/edrdg/licence.html) |
 | `src/fx.ts` | ljudmotor (med reglerna för iPhone), uppläsning, ljuddiagnos, partiklar och fyrverkerier |
 | `src/store.ts`, `src/syncCore.ts`, `src/sync.ts` | lagring (svarsloggarna läses in i bakgrunden efter start), synkkärna och Supabase-koppling |
 | `src/importer.ts` | import av ordlistor och tilläggsfiler, AI-instruktionen |
