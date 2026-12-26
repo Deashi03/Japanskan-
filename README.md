@@ -88,10 +88,12 @@ på iPhone 17 i systerappen Swechan, som delar ljudkoden.
 
 **Röst och ljudeffekter:** ljud spelas direkt, utan inlagda väntetider. Svarar du medan rösten
 läser tystas rösten, och effekten börjar 0,06 s senare i stället för ovanpå; bilden väntar inte.
-Rösten väcks aldrig med tysta meningar i förväg: på iPhone sänker varje uppläsning – även en tyst –
+Färgen på svaret och svarsrutan visas direkt vid trycket. Bara firandet (glansen, "5 i rad" och
+partiklarna) väntar in ljudet när hörlurarna är långsamma. Mät tiden från tryck till bild med
+`npm run taps`. Rösten väcks aldrig med tysta meningar i förväg: på iPhone sänker varje uppläsning – även en tyst –
 allt annat ljud medan den pågår och ungefär en sekund efteråt
 ([WebKit-fel 278598](https://bugs.webkit.org/show_bug.cgi?id=278598)), och en riktig mening får
-vänta bakom den. Fördröjningen som animationerna följer mäts en gång och sparas, så att den inte
+vänta bakom den. Fördröjningen som firandet följer mäts en gång och sparas, så att den inte
 hoppar.
 
 **Ljuddiagnos:** under *Inställningar → Ljud → Ljuddiagnos* visas ljudets läge och en logg över de

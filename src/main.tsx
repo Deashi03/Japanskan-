@@ -6,6 +6,9 @@ import { initSync } from './sync'
 import { initUpdates } from './update'
 import './styles.css'
 
+// iPhone visar bara att en knapp är nedtryckt (:active) om sidan lyssnar efter fingret.
+document.addEventListener('touchstart', () => {}, { passive: true })
+
 initUpdates()
 void navigator.storage?.persist?.()
 

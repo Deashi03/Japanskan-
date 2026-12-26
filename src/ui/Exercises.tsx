@@ -14,8 +14,6 @@ function useElapsed() {
   return () => performance.now() - start.current
 }
 
-const optionStyle = (i: number) => ({ '--i': i }) as React.CSSProperties
-
 /** Läser upp texten och släpper fram svarsalternativen först en sekund efter att
  *  uppläsningen är klar – så att man lyssnar i stället för att läsa svaren. */
 function useListenGate(text: string, active: boolean): [boolean, () => void] {
@@ -95,7 +93,7 @@ export function MultipleChoice({ ex, onDone }: { ex: Extract<Exercise, { type: '
         {ex.options.map((o, i) => {
           const state = !picked ? '' : o.id === ex.word.id ? ' right' : o.id === picked ? ' wrong' : ' dim'
           return (
-            <button key={o.id} style={optionStyle(i)} className={'option' + state} disabled={!!picked} onClick={(e) => pick(o.id, e.currentTarget)}>
+            <button key={o.id} className={'option' + state} disabled={!!picked} onClick={(e) => pick(o.id, e.currentTarget)}>
               <kbd>{i + 1}</kbd>
               {toSwedish ? <span>{o.meaning}</span> : <span className="option-ja"><Furi word={o.word} reading={o.reading} /></span>}
             </button>
@@ -150,7 +148,7 @@ export function Sentence({ ex, onDone }: { ex: Extract<Exercise, { type: 'senten
           {ex.choices.map((c, i) => {
             const state = !picked ? '' : c === example.sv ? ' right' : c === picked ? ' wrong' : ' dim'
             return (
-              <button key={c} style={optionStyle(i)} className={'option' + state} disabled={!!picked} onClick={(e) => pick(c, e.currentTarget)}>
+              <button key={c} className={'option' + state} disabled={!!picked} onClick={(e) => pick(c, e.currentTarget)}>
                 <kbd>{i + 1}</kbd>
                 <span>{c}</span>
               </button>
@@ -205,7 +203,7 @@ export function Cloze({ ex, onDone }: { ex: Extract<Exercise, { type: 'cloze' }>
         {ex.options.map((o, i) => {
           const state = !picked ? '' : o.id === ex.word.id ? ' right' : o.id === picked ? ' wrong' : ' dim'
           return (
-            <button key={o.id} style={optionStyle(i)} className={'option' + state} disabled={!!picked} onClick={(e) => pick(o.id, e.currentTarget)}>
+            <button key={o.id} className={'option' + state} disabled={!!picked} onClick={(e) => pick(o.id, e.currentTarget)}>
               <kbd>{i + 1}</kbd>
               <span className="option-ja"><Furi word={o.word} reading={o.reading} /></span>
             </button>
@@ -326,7 +324,7 @@ export function Matching({ ex, onDone }: { ex: Extract<Exercise, { type: 'match'
         const ms = elapsed() / ex.words.length
         // Även utfyllnadsord som drogs fel rapporteras, så att de syns i svarsrutan.
         const fill = [...failed.current].filter((id) => !ex.graded.includes(id)).map((id) => ({ wordId: id, correct: false, ungraded: true }))
-        setTimeout(() => onDone([...ex.graded.map((id) => ({ wordId: id, correct: !failed.current.has(id) })), ...fill], ms), 600)
+        setTimeout(() => onDone([...ex.graded.map((id) => ({ wordId: id, correct: !failed.current.has(id) })), ...fill], ms), 350)
       }
     } else {
       failed.current.add(wordId).add(meaningId)
