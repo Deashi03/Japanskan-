@@ -456,7 +456,8 @@ ruby.furi.sent rt { font-size: 0.5em; line-height: 1.4; }
 .pick { flex: none; width: 46px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; border-right: 1px solid var(--line); }
 .pick.on { color: var(--accent-ink); background: var(--accent); }
 .pick:not(.on):hover { background: var(--surface-2); color: var(--accent); }
-ruby.furi.sent rt { font-size: 0.56em; }
+/* Två kana ska få plats över ett kanji (2 × 0,56 × 0,9 ≈ 1), annars spärras texten isär. */
+ruby.furi.sent rt { font-size: 0.56em; letter-spacing: -0.1em; }
 
 /* Innehållet i ett pass ska aldrig tryckas ihop: blir det för högt rullar sidan i stället,
    och rutan runt ett nytt ord växer med sitt innehåll. */

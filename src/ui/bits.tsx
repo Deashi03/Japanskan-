@@ -1,6 +1,6 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { furigana, setReadingDict, type Seg } from '../furigana'
+import { furigana, groupRuby, setReadingDict, type Seg } from '../furigana'
 import { canSpeak, speak } from '../fx'
 import { shortMeaning } from '../session'
 import { actions, getSnap, useStore } from '../store'
@@ -132,7 +132,10 @@ export function Furi({ word, reading }: { word: string; reading: string }) {
   const plain = KANA_ONLY.test(word) || !reading || reading === word
   // Läsningen läggs över varje kanjigrupp för sig (開[あ]ける i stället för hela ordet),
   // så att långa ord kan radbrytas och kana inte får kana över sig.
-  const segs = useMemo(() => (plain ? null : furigana(word, reading)), [plain, word, reading, dictVersion])
+  const segs = useMemo(() => {
+    const found = plain ? null : furigana(word, reading)
+    return found && groupRuby(found)
+  }, [plain, word, reading, dictVersion])
   // --len låter stilmallen krympa texten så att ordet får plats där det visas.
   const style = { '--len': Math.max(2, [...word].length) } as CSSProperties
   return (
@@ -294,7 +297,7 @@ export function FuriText({ ja, reading, show = true, word }: { ja: string; readi
 export function Segs({ segs }: { segs: Seg[] }) {
   return (
     <span lang="ja" className="ja">
-      {segs.map((s, i) => (s.r ? <ruby className="furi sent" key={i}>{s.t}<rt>{s.r}</rt></ruby> : <span key={i}>{s.t}</span>))}
+      {groupRuby(segs).map((s, i) => (s.r ? <ruby className="furi sent" key={i}>{s.t}<rt>{s.r}</rt></ruby> : <span key={i}>{s.t}</span>))}
     </span>
   )
 }
