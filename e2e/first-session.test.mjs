@@ -12,7 +12,7 @@ after(async () => {
   server?.stop()
 })
 
-test('ett första pass: fem nya ord går igenom alla fem övningstyper och blir inlärda', async () => {
+test('ett första pass: fem nya ord går igenom alla sex övningstyper och blir inlärda', async () => {
   const words = read('exempel-ordlista.json').words
   const K = knowledge(words)
   const { page, errors } = await newPage(browser, server.url)
@@ -29,7 +29,7 @@ test('ett första pass: fem nya ord går igenom alla fem övningstyper och blir 
     if (t === 'summary') break
     if (t && !['sheet', 'intro'].includes(t)) types.add(t)
   }
-  assert.deepEqual([...types].sort(), ['listen', 'match', 'mc_ja_sv', 'mc_sv_ja', 'type_sv'])
+  assert.deepEqual([...types].sort(), ['listen', 'match', 'mc_ja_sv', 'mc_sv_ja', 'type_from_sv', 'type_sv'])
 
   // De fem första orden i filen är nu inlärda (Review) och kommer tillbaka först efter en dag.
   // Sidan går på en låtsasklocka, så jämförelsen görs mot sidans tid och inte datorns.

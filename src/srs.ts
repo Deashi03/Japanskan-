@@ -9,9 +9,9 @@ const scheduler = fsrs(
     request_retention: 0.9,
     enable_fuzz: true,
     enable_short_term: true,
-    // Ett nytt ord måste klaras fem gånger i rad – en gång per övningstyp –
-    // innan det går över till långa intervall.
-    learning_steps: ['1m', '2m', '4m', '7m', '10m'],
+    // Ett nytt ord måste klaras sex gånger i rad – en gång per övningstyp –
+    // innan det går över till långa intervall. Ett steg per övning i LEARNING_ORDER.
+    learning_steps: ['1m', '2m', '4m', '7m', '10m', '15m'],
     relearning_steps: ['10m'],
   }),
 )
@@ -178,9 +178,9 @@ export const STATUS_LABEL: Record<Status, string> = {
   mature: 'Moget',
 }
 
-/** Ordningen ett nytt ord går igenom: flerval, dra till betydelse, lyssna, svenska → japanska
- *  och skriv på svenska. */
-export const LEARNING_ORDER: ExerciseType[] = ['mc_ja_sv', 'match', 'listen', 'mc_sv_ja', 'type_sv']
+/** Ordningen ett nytt ord går igenom: flerval, dra till betydelse, lyssna, svenska → japanska,
+ *  skriv på svenska och till sist skriv ordet på japanska. */
+export const LEARNING_ORDER: ExerciseType[] = ['mc_ja_sv', 'match', 'listen', 'mc_sv_ja', 'type_sv', 'type_from_sv']
 /** Repetitioner turas om mellan de tre färdigheterna: skriva på japanska, förstå en uppläst
  *  mening och skriva betydelsen på svenska. */
 export const REVIEW_ORDER: ExerciseType[] = ['type_from_sv', 'sentence', 'type_sv']
