@@ -65,18 +65,18 @@ describe('import', () => {
 })
 
 describe('schemaläggning', () => {
-  it('ett nytt ord går igenom fem övningstyper innan det blir inlärt', () => {
+  it('ett nytt ord går igenom sex övningstyper innan det blir inlärt', () => {
     let c = newCard(NOW)
     const seen: string[] = []
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const type = pickExercise(word(1), c)
       seen.push(type)
       c = schedule(c, Rating.Good, NOW + i * 60_000, type)
-      expect(c.state).toBe(i < 4 ? State.Learning : State.Review)
+      expect(c.state).toBe(i < 5 ? State.Learning : State.Review)
     }
-    expect(seen).toEqual(['mc_ja_sv', 'match', 'listen', 'mc_sv_ja', 'type_sv'])
-    // Skriv på japanska hör till repetitionerna, inte till inlärningen.
-    expect(seen).not.toContain('type_from_sv')
+    expect(seen).toEqual(['mc_ja_sv', 'match', 'listen', 'mc_sv_ja', 'type_sv', 'type_from_sv'])
+    // Färdigheten räknas ändå först när den klaras vid en repetition.
+    expect(missingSkills(c)).toContain('write')
     expect(c.due).toBeGreaterThan(NOW + DAY / 2)
   })
   it('fel svar under inlärningen börjar om från första övningstypen', () => {
@@ -774,29 +774,29 @@ describe('eget uttal', () => {
 
 describe('framstegsfältet räknar innehåll, inte tid', () => {
   const learning = (steps: number): CardData => ({ ...newCard(NOW), state: State.Learning, learning_steps: steps })
-  it('ett nytt ord är introduktionen plus fem övningar, en repetition är ett steg', () => {
+  it('ett nytt ord är introduktionen plus sex övningar, en repetition är ett steg', () => {
     const cards = new Map<string, CardData>()
-    expect(workLeft([{ wordId: 'a', kind: 'intro' }], cards)).toBe(6)
+    expect(workLeft([{ wordId: 'a', kind: 'intro' }], cards)).toBe(7)
     expect(workLeft([{ wordId: 'r', kind: 'quiz' }, { wordId: 'r2', kind: 'quiz', force: 'type_sv', retry: true, again: true }], cards)).toBe(2)
     expect(workLeft([], cards)).toBe(0)
   })
   it('ett ord under inlärning har de övningar kvar som det inte klarat, räknat en gång', () => {
-    const cards = new Map([['a', learning(0)], ['b', learning(3)], ['c', learning(4)]])
-    expect(workLeft([{ wordId: 'a', kind: 'quiz', learning: true }], cards)).toBe(5)
-    expect(workLeft([{ wordId: 'b', kind: 'quiz', learning: true }], cards)).toBe(2)
+    const cards = new Map([['a', learning(0)], ['b', learning(3)], ['c', learning(5)]])
+    expect(workLeft([{ wordId: 'a', kind: 'quiz', learning: true }], cards)).toBe(6)
+    expect(workLeft([{ wordId: 'b', kind: 'quiz', learning: true }], cards)).toBe(3)
     expect(workLeft([{ wordId: 'c', kind: 'quiz', learning: true }, { wordId: 'c', kind: 'quiz', learning: true }], cards)).toBe(1)
   })
   it('extra övning räknas inte: när det planerade är gjort är fältet fullt', () => {
     expect(workLeft([{ wordId: 'x', kind: 'quiz', extra: true }, { wordId: 'y', kind: 'quiz', extra: true }], new Map())).toBe(0)
   })
   it('ett pass med fem nya ord och tre repetitioner går från 0 till 100 % i jämna steg', () => {
-    // Fem nya ord (6 steg vardera) och tre repetitioner: 33 steg.
+    // Fem nya ord (7 steg vardera) och tre repetitioner: 38 steg.
     const queue: QItem[] = [...[0, 1, 2, 3, 4].map((i): QItem => ({ wordId: 'n' + i, kind: 'intro' })), ...[0, 1, 2].map((i): QItem => ({ wordId: 'r' + i, kind: 'quiz' }))]
-    expect(workLeft(queue, new Map())).toBe(33)
-    // Efter att ett ord presenterats och klarat två övningar: 3 steg gjorda, 30 kvar.
+    expect(workLeft(queue, new Map())).toBe(38)
+    // Efter att ett ord presenterats och klarat två övningar: 3 steg gjorda, 35 kvar.
     const cards = new Map([['n0', learning(2)]])
     const later: QItem[] = [{ wordId: 'n0', kind: 'quiz', learning: true }, ...queue.slice(1)]
-    expect(workLeft(later, cards)).toBe(30)
+    expect(workLeft(later, cards)).toBe(35)
   })
 })
 

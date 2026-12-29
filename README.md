@@ -27,8 +27,8 @@ svårighetsgrader, böjningar med exempel och vanliga förväxlingar.
 **Ett pass** väljs på 5, 10, 15 eller 20 minuter:
 
 1. Nya ord (5 som standard) presenteras ett steg i taget. De två enkla exempelmeningarna läses upp.
-2. Varje nytt ord går igenom fem övningar: flerval, dra till betydelse, lyssna, svenska → japanska
-   och skriv på svenska.
+2. Varje nytt ord går igenom sex övningar: flerval, dra till betydelse, lyssna, svenska → japanska,
+   skriv på svenska och skriv ordet på japanska (kanji, hiragana eller romaji).
 3. Därefter repeteras ord som ska repeteras i dag. Repetitioner består av skriva på japanska,
    lyssna på en mening och skriva på svenska, och ibland lucktext eller en mening med en böjd
    form av ordet. Det som förföll en tidigare dag går först; inom varje dag är ordningen slumpad.

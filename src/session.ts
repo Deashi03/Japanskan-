@@ -1,6 +1,6 @@
 import { toHiragana, toKana } from 'wanakana'
 import type { Snapshot } from './store'
-import { dueRetries, isDue, isProblem, State } from './srs'
+import { dueRetries, isDue, isProblem, LEARNING_ORDER, State } from './srs'
 import type { Example, ExerciseType, Form, Word, WordExtra } from './types'
 import { dayIndex, dayKey } from './days'
 
@@ -221,7 +221,7 @@ function fitEarlier(out: QItem[], seen: string[], off: number, item: QItem, word
 }
 
 /** Antal övningar ett nytt ord går igenom innan det är inlärt (en per övningstyp). */
-const LEARNING_STEPS = 5
+const LEARNING_STEPS = LEARNING_ORDER.length
 
 /** Hur mycket arbete som återstår i kön, räknat i steg: ett introduktionskort är ett steg plus
  *  ordets inlärningsövningar, ett ord under inlärning har de övningar kvar som det inte klarat,
